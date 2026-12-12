@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 — Native AMD FSR Frame Generation Proxy, HUD-less UI capture, and RADV facial animation fix
+
+- **Native AMD FidelityFX Frame Generation Swap Chain Proxy**: ports AMD's native FFX swap chain proxy from `larp-amd` (enabled by default on AMD hosts; `LARP_FSR_FG_PROXY=0` disables) so FSR Frame Generation presents, paces, and composites UI planes and F9 panels through AMD's proxy (#57).
+- **No more HUD/minimap/text ghosting under FSR Frame Generation**: ports HUD-less colour capture (`hudless.rs`) from `larp-amd` and fixes deferred `target_views` lookup during `pending_replay` so FSR FG receives clean scene frames before the title's UI composite (#57).
+- **RADV facial animation on wave64**: fixes facial animation corruption on RADV wave64 (#51 by @lucasreis1).
+
 ## 1.3.0 — AMD lighting, ray-tracing, stability and RDNA 2 startup fixes
 
 - **Direct sunlight and shadow blocks on AMD**: rewrites negated conditional branches so AMD's compiler no longer miscompiles the shadow-tile classifier (#34, #38, #47, #48, #49); enables `R32_UINT` classifier tile flags on AMD by default (`LARP_CLASSIFIER_UINT=0` disables; stays off on NVIDIA) to eliminate rectangular shading blocks and white blocks.
