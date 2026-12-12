@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 — AMD lighting, ray-tracing, stability and RDNA 2 startup fixes
+
+- **Direct sunlight and shadow blocks on AMD**: rewrites negated conditional branches so AMD's compiler no longer miscompiles the shadow-tile classifier (#34, #38, #47, #48, #49); enables `R32_UINT` classifier tile flags on AMD by default (`LARP_CLASSIFIER_UINT=0` disables; stays off on NVIDIA) to eliminate rectangular shading blocks and white blocks.
+- **Black shadow chunks on AMD**: disables `FAST_FP` and `FAST_MUL_LEGACY` on AMD hosts by default (`LARP_AMD_FAST_FP=1` re-enables) to prevent fast-math NaN/Inf from spreading through indirect lighting (#22, #23, #38).
+- **Ray-tracing updates and reflections/shadows**: keeps `ALLOW_COMPACTION` on in-place TLAS/BLAS updates on AMD as D3D12 requires (#46, #48), and folds repeated branch tests behind "not found" joins (`larp-amd` PR #1026) so AMD's compiler no longer breaks ped/animal RT skinning (`dd24ff46af3ae6ee`, #23).
+- **RX 9070 XT / RX 6800 XT GPU hangs (`0x887A0006`)**: ports `larp-amd` PR #209 to hold freed buffer/view descriptor slots in `slotfree` in release builds until in-flight GPU work finishes, and guards `ResourceHeap` `cbufferLoadLegacy`/`rawBufferLoad` via `t255` (`SLOT_STRIDE_CBV`) so null/texture slots never fault on RDNA (#30, #33, #42, #43, #47).
+- **RDNA 2 startup precompile hang at the last 3 pipelines**: restricts `glass_safe_device` (`cad3ecfdcdcf2a7d`) to RDNA 3 (`0x7440..=0x74FF`), excluding RDNA 2 (`0x73A0..=0x743F`) where `amdxc64.dll` faults during startup precompile (#41, #47).
+
 ## 1.2.3 — reflection and ray-tracing fixes
 
 - **Square blocks in car paint and glass reflections**: the two screen-space reflection pre-passes run as the console runs them (from SousaTrashBin/larp).
