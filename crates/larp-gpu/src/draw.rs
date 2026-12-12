@@ -7378,19 +7378,33 @@ impl State {
     }
 
     fn before_shown_target(&self, list: &HostList, triangle: bool) {
-        if self.depth != 0 {
+        let (has_depth, target) = if self.pending_replay {
+            if !self.targets_set {
+                return;
+            }
+            let has_depth = self
+                .depth_view
+                .is_some_and(|r| crate::resource::host_resource(r.resource).is_some());
+            let &[record] = self.target_views.as_slice() else {
+                return;
+            };
+            (has_depth, record.resource)
+        } else {
+            let &[target] = self.targets.as_slice() else {
+                return;
+            };
+            (self.depth != 0, target as This)
+        };
+        if has_depth {
             return;
         }
-        let &[target] = self.targets.as_slice() else {
-            return;
-        };
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             return;
         };
         if p.compute || p.mesh {
             return;
         }
-        crate::hudless::before_target_draw(list, target as This, p, triangle);
+        crate::hudless::before_target_draw(list, target, p, triangle);
     }
 
     pub(crate) fn draw(
