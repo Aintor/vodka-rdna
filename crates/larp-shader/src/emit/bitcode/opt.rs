@@ -6274,6 +6274,20 @@ impl Module {
                 if self.is_host_table_read(idx) {
                     return in_header;
                 }
+                // A constant read through a handle the program picks from the
+                // view heap only runs where the slot holds a constant view: the
+                // scalar load reads the host's table of strides first and reads
+                // the slot as raw bytes where it holds a buffer view. Moved out
+                // of that branch, the read takes a buffer view's descriptor for
+                // a constant view's, and the card fetches from an address that
+                // no allocation owns. A read of a bound constant view has no
+                // such guard and may move.
+                if short.starts_with("cbufferLoadLegacy") {
+                    return in_header
+                        || args
+                            .get(1)
+                            .is_some_and(|&h| self.singleton_binding(h).is_some());
+                }
                 true
             }
             _ => true,
@@ -13547,7 +13561,7 @@ mod thread_tests {
             "the skip goes straight out"
         );
         assert!(
-            matches!(m.blocks[body].term, Some(Term::Br(to)) if to == work),
+            matches!(m.blocks[body].term, Some(Term::Br(to)) if to == work || (to == exit && !m.blocks[body].body.is_empty())),
             "the second test is the first one's other outcome: {:?}",
             m.blocks[body].term
         );
