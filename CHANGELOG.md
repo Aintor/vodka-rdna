@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.2 — Core ray-tracing, Ultra GI reflection, and 4K indirect lighting fixes (from VODKA v0.7.0)
+
+- **Local ray-traced shadow artifacts**: adds `WaveWide` rules for `CS_RTConstantCostShadowsTileClassificationNormalCones` (`0x2620_6188_6907_2a85`) and `CS_TraceShadowRays_ScreenSpaceOnlyFullRes` (`0xeb9a_057a_81d1_8c42`) plus idle-LDS read guarding, fixing grainy columns and square blocks in local RT shadows.
+- **Ultra GI striped reflections**: widens LDS reflection caches (1,536 → 4,608 bytes) for `CS_TemporalResolve2_Opaque_FrameStatistics` (`71883e40620a567a`) and `TemporalResolve1_Alpha` (`34992f2b65a789a5`) to eliminate 8-pixel dark vertical/horizontal stripes on full-resolution reflections.
+- **Native 4K indirect lighting coverage**: increases indirect dispatch splitting (`SPLIT = 4`) so `FinalGather` covers up to 32,767 full-rate 16×16 tiles (full native 4K).
+- **Ray query `tmin` clamp**: clamps non-positive `tmin` to `+0.0` before validation/trace (`rayquery::clamp_tmin`) so validation and hardware trace agree.
+- **Heap CBV loop-hoist safety**: prevents `opt.rs` from hoisting `cbufferLoadLegacy` on view-heap handles out of slot-type guard branches.
+
 ## 1.3.1 — Native AMD FSR Frame Generation Proxy, HUD-less UI capture, and RADV facial animation fix
 
 - **Native AMD FidelityFX Frame Generation Swap Chain Proxy**: ports AMD's native FFX swap chain proxy from `larp-amd` (enabled by default on AMD hosts; `LARP_FSR_FG_PROXY=0` disables) so FSR Frame Generation presents, paces, and composites UI planes and F9 panels through AMD's proxy (#57).
