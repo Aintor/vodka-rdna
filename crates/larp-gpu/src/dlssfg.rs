@@ -607,7 +607,7 @@ fn describe(texture: &ID3D12Resource) -> (D3D12_RESOURCE_DESC, (u64, u32, i32)) 
 }
 
 /// A texture of ours like `desc`, in `state`.
-fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<ID3D12Resource> {
+pub(crate) fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<ID3D12Resource> {
     let host = crate::host::host()?;
     let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
     let mut made: Option<ID3D12Resource> = None;
@@ -966,6 +966,7 @@ struct OwnList {
 struct Pictures {
     kept: ID3D12Resource,
     generated: Vec<ID3D12Resource>,
+    proxy_hudless: Option<ID3D12Resource>,
     over: Vec<(ID3D12Resource, DXGI_FORMAT)>,
     made_for: (u32, u32, i32),
     /// Width, height and format of each of the title's planes over it.
@@ -1335,12 +1336,22 @@ impl Presenting {
 
     /// Our pictures for a frame of this size and format, with `count`
     /// generated ones, and our copies for the planes `over` it.
-    fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
+    fn pictures_for(
+        &mut self,
+        size: [u32; 2],
+        format: DXGI_FORMAT,
+        count: usize,
+        over: &[Over],
+        proxy_hudless: Option<&ID3D12Resource>,
+    ) -> Option<Arc<Pictures>> {
         let key = (size[0], size[1], format.0);
         let (over_descs, over_for): (Vec<_>, Vec<_>) = over.iter().map(|plane| describe(&plane.0.texture)).unzip();
-        if let Some(p) =
-            self.pictures.as_ref().filter(|p| p.made_for == key && p.generated.len() == count && p.over_for == over_for)
-        {
+        if let Some(p) = self.pictures.as_ref().filter(|p| {
+            p.made_for == key
+                && p.generated.len() == count
+                && p.over_for == over_for
+                && (proxy_hudless.is_none() || p.proxy_hudless.is_some())
+        }) {
             return Some(p.clone());
         }
         // Another size or count: the old pictures go once every list of
@@ -1372,6 +1383,13 @@ impl Presenting {
         };
         let kept = texture(&desc, PICTURE_REST)?;
         let generated = (0..count).map(|_| texture(&desc, PICTURE_REST)).collect::<Option<Vec<_>>>()?;
+        let proxy_hudless = if let Some(source) = proxy_hudless {
+            // SAFETY: a live copy of the title's picture before the UI composite.
+            let desc = unsafe { source.GetDesc() };
+            Some(texture(&desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)?)
+        } else {
+            None
+        };
         // As the title's, less what only its own use needs: a copy is
         // written by copies and read by the draw.
         let over = over_descs
@@ -1383,7 +1401,7 @@ impl Presenting {
                 Some((texture(&desc, OVER_REST)?, plane.1))
             })
             .collect::<Option<Vec<_>>>()?;
-        let made = Arc::new(Pictures { kept, generated, over, made_for: key, over_for });
+        let made = Arc::new(Pictures { kept, generated, proxy_hudless, over, made_for: key, over_for });
         if let Some(old) = self.pictures.replace(made.clone()) {
             self.retire(Box::new(old));
         }
@@ -1702,6 +1720,12 @@ pub(crate) fn present(
     if p.refused == Some(wanted) {
         return aside(p, failed);
     }
+    // The colour without the title's interface when the title drew it into
+    // `shown` (`crate::hudless`). Consumed on every present so a frame that
+    // steps aside does not leave its copy for the next.
+    let hudless = crate::hudless::presented(&shown.texture);
+    // AMD also needs the HUD-less colour to match the composited back buffer.
+    let hudless = hudless.filter(|_| over.is_empty() && (!amd_path || (size == display_size && proxy_viewport.is_none())));
     let proxy_panels = if amd_path && crate::overlay::shown() {
         crate::overlay::prepare(host, format, window[0], window[1])
     } else {
@@ -1724,7 +1748,7 @@ pub(crate) fn present(
         p.earlier = None;
     }
     let count = if amd_path { 0 } else { each as usize };
-    let Some(pictures) = p.pictures_for(size, format, count, over) else {
+    let Some(pictures) = p.pictures_for(size, format, count, over, if amd_path { hudless.as_ref() } else { None }) else {
         give_up(generator, format_args!("no textures for the generated frames"));
         return aside(p, failed);
     };
@@ -1784,6 +1808,25 @@ pub(crate) fn present(
                 if !to_write.is_empty() {
                     list.ResourceBarrier(&to_write);
                 }
+                // The colour without the interface, read by the evaluation
+                // (ours, a copy's destination at rest).
+                if let (Some(source), Some(copy)) = (&hudless, &pictures.proxy_hudless) {
+                    list.ResourceBarrier(&[
+                        transition(source, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                        transition(copy, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                    ]);
+                    list.CopyResource(copy, source);
+                    list.ResourceBarrier(&[
+                        transition(source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
+                        transition(copy, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+                    ]);
+                } else if !amd_path && let Some(hudless) = &hudless {
+                    list.ResourceBarrier(&[transition(
+                        hudless,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    )]);
+                }
                 let [right, up, forward, position] = view.axes();
                 let frame = crate::fsrfg::Frame {
                     swap_chain,
@@ -1804,7 +1847,11 @@ pub(crate) fn present(
                     up,
                     right,
                     forward,
-                    hudless: None,
+                    hudless: if amd_path {
+                        hudless.as_ref().and(pictures.proxy_hudless.as_ref())
+                    } else {
+                        hudless.as_ref()
+                    },
                 };
                 failure = feature.context.generate(list, &frame).err();
                 let to_show: Vec<_> = pictures
@@ -1815,12 +1862,19 @@ pub(crate) fn present(
                 if !to_show.is_empty() {
                     list.ResourceBarrier(&to_show);
                 }
+                if !amd_path && let Some(hudless) = &hudless {
+                    list.ResourceBarrier(&[transition(
+                        hudless,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    )]);
+                }
             }
             list.ResourceBarrier(&[transition(&pictures.kept, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, PICTURE_REST)]);
         }
     });
     // What the list names, until it has run.
-    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone())));
+    p.retire(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone())));
     match made {
         Some(Some(new)) => {
             if let Some(old) = p.feature.replace(new) {
@@ -2089,7 +2143,7 @@ fn streamline_frame(
     // has the window's size, drawn stretched where not). With it DLSS-G
     // leaves the interface and the panel out of what it moves.
     let hudless: Option<ID3D12Resource> = if size == window {
-        p.pictures_for(size, format, 0, &[]).map(|pictures| pictures.kept.clone())
+        p.pictures_for(size, format, 0, &[], None).map(|pictures| pictures.kept.clone())
     } else {
         sl_stretched(p, window, format)
     };
