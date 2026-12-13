@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0 — Safe AMD Fast-FP performance recovery, even frame pacing, and Chinese F10 menu
+
+- **Safe AMD Fast-FP (`0x19`, no `nnan`/`ninf`)**: re-enables `FAST_FP` by default on AMD hosts (`shader_opt=16127`) to recover the ~8–15% GPU performance lost in v1.3.0–v1.3.3 (1-op `f16` conversions, `med3 -> saturate`, fast trig, `FMad`, `v_rcp_f32`, and `opt.rs` float folds) while stripping LLVM `nnan` (`0x02`) and `ninf` (`0x04`) flags so `amdxc64.dll` preserves NaN/Inf guards and avoids black shadow blocks. `FAST_MUL_LEGACY` stays off on AMD (`LARP_AMD_FAST_FP=1` restores full `0x1f` + `FAST_MUL_LEGACY`).
+- **Default performance & visual tuning**:
+  - `LARP_EVEN_PACING=1` enabled by default (`LARP_EVEN_PACING=0` disables) for steadier frame pacing.
+  - `LARP_NO_AIM_VIGNETTE=1` (aim and speed vignette off by default; `aim_vignette=on`, `LARP_AIM_VIGNETTE=1`, or `LARP_NO_AIM_VIGNETTE=0` re-enables).
+  - `LARP_COPY_SLAB=1` explicitly configurable (`LARP_COPY_SLAB=0` disables) and on by default.
+  - Unbuffered file I/O remains the default (`LARP_FILES_BUFFERED` off).
+- **Chinese in-game F10 menu & overlay font support**: adds Chinese localization and CJK glyph rendering for the F10 settings panel and launcher language wiring.
+
 ## 1.3.3 — RX 9070 XT / RX 7000 `0x887A0006` world-entry GPU hang fixes
 
 - **Exclude 5 device-removing pixel shaders from `kills_go_on` by default on AMD**: `b37565055f2f7d3b` (reproduced in multiple RX 9070 XT `0x887A0006` logs on v1.3.0–v1.3.2), `35dff73759428365`, `43fc2af1f70920f1`, `59b1ba494f18c894`, and `c10e7d95d8266d2a` now exit immediately at discard (`without_live_quads`) instead of keeping killed lanes alive, while all other pixel shaders keep `kills_go_on` so tree canopies stay artifact-free.
