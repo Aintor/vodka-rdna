@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — RX 9000 world-entry hang and launcher bindings fix
+
+- **RX 9000 (RDNA 4) no longer hangs on the first world frame**: fast float math (`FAST_FP`, `FAST_MUL_LEGACY`) stays on by default on RX 9070 XT / 9070 / 9060 XT, as in v1.2.3. The strict form from v1.3.0 hung the device in `Gather_Classified_0` (`c7feccae4e01e454`, `0x887A0006`, #65 and #56, #60, #61, #67, #70–#73) and left dark squares on edges against the sky (#58). RX 6000 / 7000 keep strict math for the black-patch fix (#22, #23, #38). `LARP_AMD_FAST_FP=1` keeps fast math on any AMD card; `LARP_AMD_FAST_FP=0` now forces strict math on any, RDNA 4 included. Shaders rebuild once on RX 9000.
+- **Launcher: "Select an existing .ini file" on Play**: a saved `bindings.ini` path whose file is gone (a fresh install over the same folder) gets the default bindings written back, or the automatic location, instead of blocking the launch (#66).
+
 ## 1.3.3 — RX 9070 XT / RX 7000 `0x887A0006` world-entry GPU hang fixes
 
 - **Exclude 5 device-removing pixel shaders from `kills_go_on` by default on AMD**: `b37565055f2f7d3b` (reproduced in multiple RX 9070 XT `0x887A0006` logs on v1.3.0–v1.3.2), `35dff73759428365`, `43fc2af1f70920f1`, `59b1ba494f18c894`, and `c10e7d95d8266d2a` now exit immediately at discard (`without_live_quads`) instead of keeping killed lanes alive, while all other pixel shaders keep `kills_go_on` so tree canopies stay artifact-free.
