@@ -649,12 +649,24 @@ fn read_kills_go_on(value: Option<&str>) -> (KillsGoOn, Vec<String>) {
     (asked, unread)
 }
 
+/// Pixel programs known to cause `0x887A0006` device removals on AMD Windows drivers
+/// (`amdxc64.dll`) unless killed lanes exit immediately (`without_live_quads`):
+/// `larp` #353, `larp-amd` #119, #476, #479, #493, #526, and RX 9070 XT reports on
+/// `vodka-rdna` v1.3.0–v1.3.2 (`b37565055f2f7d3b` in list 28).
+const AMD_UNSAFE_KILLS_GO_ON: [u64; 5] = [
+    0x35df_f737_5942_8365,
+    0x43fc_2af1_f709_20f1,
+    0x59b1_ba49_4f18_c894,
+    0xb375_6505_5f2f_7d3b,
+    0xc10e_7d95_d826_6d2a,
+];
+
 impl KillsGoOn {
     /// Whether the pixel program `hash` has every lane go on past its kills, where `default`
     /// is what unset says ([`kills_go_on_default`]).
     fn takes(&self, default: bool, hash: u64) -> bool {
         match self {
-            KillsGoOn::ByHost => default,
+            KillsGoOn::ByHost => default && AMD_UNSAFE_KILLS_GO_ON.binary_search(&hash).is_err(),
             KillsGoOn::None => false,
             KillsGoOn::All => true,
             KillsGoOn::Named(named) => named.binary_search(&hash).is_ok(),
@@ -1681,11 +1693,15 @@ mod kills_go_on_tests {
     /// run with them is translated as before the form. A list takes the programs it names.
     #[test]
     fn kills_go_on_is_an_amd_hosts_default_and_zero_turns_it_off() {
+        const SAFE: u64 = 0x1111_2222_3333_4444;
         for unset in [None, Some(""), Some("  ")] {
             let (asked, unread) = read_kills_go_on(unset);
             assert_eq!(asked, KillsGoOn::ByHost, "{unset:?}");
             assert!(unread.is_empty(), "{unset:?}");
-            assert!(kills_go_on_takes(&asked, true, true, A) && kills_go_on_takes(&asked, true, true, B), "{unset:?}");
+            assert!(kills_go_on_takes(&asked, true, true, SAFE), "{unset:?}");
+            for &unsafe_hash in &super::AMD_UNSAFE_KILLS_GO_ON {
+                assert!(!kills_go_on_takes(&asked, true, true, unsafe_hash), "{unset:?} {unsafe_hash:016x}");
+            }
             assert_eq!(asked.key(true).as_deref(), Some("all"), "{unset:?}");
         }
         for off in ["0", "off", " NONE ", "false", "no"] {
@@ -1761,9 +1777,11 @@ mod kills_go_on_tests {
     /// `all` included, so the translations of that host are the ones it has without the form.
     #[test]
     fn kills_go_on_takes_programs_on_an_amd_host_only() {
+        const SAFE: u64 = 0x1111_2222_3333_4444;
         for value in [None, Some("all"), Some("1"), Some("c10e7d95d8266d2a"), Some("all,c10e7d95d8266d2a")] {
             let (asked, _) = read_kills_go_on(value);
-            assert!(kills_go_on_takes(&asked, true, true, A), "{value:?}");
+            let target = if value == Some("c10e7d95d8266d2a") { A } else { SAFE };
+            assert!(kills_go_on_takes(&asked, true, true, target), "{value:?}");
             for default in [false, true] {
                 assert!(
                     !kills_go_on_takes(&asked, false, default, A) && !kills_go_on_takes(&asked, false, default, B),
@@ -1778,11 +1796,12 @@ mod kills_go_on_tests {
     /// the log: the mistake is not passed over in silence.
     #[test]
     fn kills_go_on_names_the_entries_it_did_not_read() {
+        const SAFE: u64 = 0x1111_2222_3333_4444;
         for (value, entry) in [("of", "of"), ("c10e7d95d8266d2a, XYZ", "XYZ"), ("c10e7d95", "c10e7d95")] {
             let (asked, unread) = read_kills_go_on(Some(value));
             assert_eq!(asked, KillsGoOn::ByHost, "{value:?}");
             assert_eq!(unread, [entry], "{value:?}");
-            assert!(kills_go_on_takes(&asked, true, true, A) && !kills_go_on_takes(&asked, false, true, A), "{value:?}");
+            assert!(kills_go_on_takes(&asked, true, true, SAFE) && !kills_go_on_takes(&asked, false, true, SAFE), "{value:?}");
         }
         let (asked, unread) = read_kills_go_on(Some("all,Junk"));
         assert_eq!(asked, KillsGoOn::All);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.3 — RX 9070 XT / RX 7000 `0x887A0006` world-entry GPU hang fixes
+
+- **Exclude 5 device-removing pixel shaders from `kills_go_on` by default on AMD**: `b37565055f2f7d3b` (reproduced in multiple RX 9070 XT `0x887A0006` logs on v1.3.0–v1.3.2), `35dff73759428365`, `43fc2af1f70920f1`, `59b1ba494f18c894`, and `c10e7d95d8266d2a` now exit immediately at discard (`without_live_quads`) instead of keeping killed lanes alive, while all other pixel shaders keep `kills_go_on` so tree canopies stay artifact-free.
+- **AMD non-uniform descriptor joins (`larp-amd` PR #419)**: stops `split_join` from widening scalar descriptors joined after per-lane skips on AMD hosts, keeping handles non-uniform per lane to prevent `amdxc64.dll` compiler crashes and RX 9000 world-entry device removals.
+
 ## 1.3.2 — Core ray-tracing, Ultra GI reflection, and 4K indirect lighting fixes (from VODKA v0.7.0)
 
 - **Local ray-traced shadow artifacts**: adds `WaveWide` rules for `CS_RTConstantCostShadowsTileClassificationNormalCones` (`0x2620_6188_6907_2a85`) and `CS_TraceShadowRays_ScreenSpaceOnlyFullRes` (`0xeb9a_057a_81d1_8c42`) plus idle-LDS read guarding, fixing grainy columns and square blocks in local RT shadows.
