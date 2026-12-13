@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.1-pre.1 — RT crash/hang fixes, warm-start 32-bit VA guard, 8–10 GB VRAM paging fixes, and performance/controls updates
+
+- **Fix random RT GPU page-fault hangs (`0x887A0006`) on Series X / high-FPS runs (#30, #84, #43, #42, #33)**: defer in-place TLAS `HEAP_SLOTS` hold swaps (`SwapShown`) until the rebuilding command list completes on the GPU, keep `prev_holds`/`prev_span` alive while a rebuild is pending, and hold replaced/evicted `Structure`s from `put()`/`gone()` on the command list so BLAS heaps are never freed while still traced.
+- **Fix deterministic first-frame AMD RT build hangs (`0x887A0006`, #84)**: restore global UAV barriers before RT index/position decoders, on `InstanceWait::PriorWork`, before AS builds when no prep pass preceded them, and after AS builds when `title_scratch` is used, preventing AMD's strict scoped-barrier execution from racing on title vertex/instance/scratch buffers.
+- **Fix warm-start Frame 0 `0x80000003` (`STATUS_NO_MEMORY`) crashes at `larp-image+0x19f4f58` (#86, #75)**: reserve a zero-commit `MEM_RESERVE | PAGE_NOACCESS` virtual-address guard below 4 GiB at launch before mods/D3D12/AMD drivers fragment the low 4 GiB range, releasing and retrying automatically if an `ADDRESS_32BIT` `XMemVirtualAlloc` call fails; log failed `XMemVirtualAlloc` calls at `warn` level with the OS error.
+- **Reduce 8–10 GB VRAM over-budget slideshow & multi-second hitches (#69, #52, #35, #32, #88)**:
+  - Allow adaptive texture streaming pressure (`cardmem`) to step past `CARD_OVER_MOST` (2) up to level 4 when VRAM actually exceeds the OS budget (`used > budget`), so cards already running `texture_detail = 1 level down` can still shed VRAM and recover automatically once back under budget.
+  - Tighten owned-copy slab slack (`ownedslab`) to 16 MiB on `<10 GiB` cards and stop growing new 16 MiB slab heaps while `used >= target()`.
+  - Track idle age on `Kind::CardTilesFixed` as well as `Kind::Card` heaps and trim empty card heaps after 1 s whenever VRAM exceeds the OS budget.
+- **Controls, Launcher & Performance (merged since v1.4.0)**:
+  - Default GTA VI controller bindings + Standard/Classic presets (#81, #68).
+  - Launcher Custom Environment Variables UI and diagnostic presets (#82).
+  - Auto-enabled `GPU_UPLOAD` direct fed heap, task-graph join wakeup, adaptive wait polling (#79), and DirectStorage adaptive staging / sharded texevent pool (#80).
+
 ## 1.4.0 — RX 9000 hang fix, safe AMD Fast-FP recovery, launcher bindings fix, even pacing, and Chinese F10 menu
 
 - **RX 9000 (RDNA 4) no longer hangs on the first world frame (#76)**: full fast float math (`FAST_FP` `0x1f`, `FAST_MUL_LEGACY`) stays on by default on RX 9070 XT / 9070 / 9060 XT (Navi 48 `0x7550`–`0x755F`, Navi 44 `0x7590`–`0x759F`), fixing the `Gather_Classified_0` (`c7feccae4e01e454`, `0x887A0006`) hang (#65, #56, #60, #61, #67, #70–#73) and dark squares on sky edges (#58). `LARP_AMD_FAST_FP=1` forces full fast math on any AMD card; `LARP_AMD_FAST_FP=0` forces NaN/Inf-safe math on any AMD card, RDNA 4 included.
