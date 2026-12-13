@@ -1,9 +1,16 @@
 # Changelog
 
-## Unreleased — RX 9000 world-entry hang and launcher bindings fix
+## 1.4.0 — RX 9000 hang fix, safe AMD Fast-FP recovery, launcher bindings fix, even pacing, and Chinese F10 menu
 
-- **RX 9000 (RDNA 4) no longer hangs on the first world frame**: fast float math (`FAST_FP`, `FAST_MUL_LEGACY`) stays on by default on RX 9070 XT / 9070 / 9060 XT, as in v1.2.3. The strict form from v1.3.0 hung the device in `Gather_Classified_0` (`c7feccae4e01e454`, `0x887A0006`, #65 and #56, #60, #61, #67, #70–#73) and left dark squares on edges against the sky (#58). RX 6000 / 7000 keep strict math for the black-patch fix (#22, #23, #38). `LARP_AMD_FAST_FP=1` keeps fast math on any AMD card; `LARP_AMD_FAST_FP=0` now forces strict math on any, RDNA 4 included. Shaders rebuild once on RX 9000.
-- **Launcher: "Select an existing .ini file" on Play**: a saved `bindings.ini` path whose file is gone (a fresh install over the same folder) gets the default bindings written back, or the automatic location, instead of blocking the launch (#66).
+- **RX 9000 (RDNA 4) no longer hangs on the first world frame (#76)**: full fast float math (`FAST_FP` `0x1f`, `FAST_MUL_LEGACY`) stays on by default on RX 9070 XT / 9070 / 9060 XT (Navi 48 `0x7550`–`0x755F`, Navi 44 `0x7590`–`0x759F`), fixing the `Gather_Classified_0` (`c7feccae4e01e454`, `0x887A0006`) hang (#65, #56, #60, #61, #67, #70–#73) and dark squares on sky edges (#58). `LARP_AMD_FAST_FP=1` forces full fast math on any AMD card; `LARP_AMD_FAST_FP=0` forces NaN/Inf-safe math on any AMD card, RDNA 4 included.
+- **Safe AMD Fast-FP (`0x19`, no `nnan`/`ninf`) on RX 6000 / RX 7000**: re-enables `FAST_FP` by default (`shader_opt=16127`) to recover the ~8–15% GPU performance lost in v1.3.0–v1.3.3 (1-op `f16` conversions, `med3 -> saturate`, fast trig, `FMad`, `v_rcp_f32`, and `opt.rs` float folds) while stripping LLVM `nnan` (`0x02`) and `ninf` (`0x04`) flags and keeping `FAST_MUL_LEGACY` off so `amdxc64.dll` preserves NaN/Inf guards and avoids black shadow patches (#22, #23, #38).
+- **Launcher: "Select an existing .ini file" on Play (#66, #76)**: if a saved `bindings.ini` path is missing (e.g. after a fresh install over the same folder), default bindings are recreated there or the automatic location is used instead of blocking launch.
+- **Default performance & visual tuning**:
+  - `LARP_EVEN_PACING=1` enabled by default (`LARP_EVEN_PACING=0` disables) for steadier frame pacing.
+  - `LARP_NO_AIM_VIGNETTE=1` (aim and speed vignette off by default; `aim_vignette=on`, `LARP_AIM_VIGNETTE=1`, or `LARP_NO_AIM_VIGNETTE=0` re-enables).
+  - `LARP_COPY_SLAB=1` explicitly configurable (`LARP_COPY_SLAB=0` disables) and on by default.
+  - Unbuffered file I/O remains the default (`LARP_FILES_BUFFERED` off).
+- **Chinese in-game F10 menu & overlay font support**: adds Chinese localization and CJK glyph rendering for the F10 settings panel and launcher language wiring.
 
 ## 1.3.3 — RX 9070 XT / RX 7000 `0x887A0006` world-entry GPU hang fixes
 

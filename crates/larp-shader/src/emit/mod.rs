@@ -228,9 +228,10 @@ pub(crate) const FAST_FP: u32 = 512;
 /// Part of the translation: the shader cache keys on it (`larp-gpu`'s
 /// does).
 ///
-/// On an AMD host with `LARP_SHADER_OPT` unset, the fast float math (`FAST_FP` and
-/// `FAST_MUL_LEGACY`) is left out ([`amd_strict_fp`]): it is read at each call, after the host
-/// device says its vendor, so the cache key and the translation agree.
+/// On an AMD host with `LARP_SHADER_OPT` unset, `FAST_MUL_LEGACY` is left out and `FAST_FP`
+/// emits safe fast-math flags (`0x19`: `UnsafeAlgebra | nsz | arcp`, without `nnan`/`ninf`)
+/// ([`amd_strict_fp`]): it is read at each call, after the host device says its vendor, so the
+/// cache key and the translation agree.
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<(u32, bool)> = std::sync::OnceLock::new();
     let (passes, asked) = *PASSES.get_or_init(|| {
@@ -239,21 +240,22 @@ pub fn shader_opt() -> u32 {
         (parse_shader_opt(value.as_deref()), asked)
     });
     if !asked && amd_strict_fp() {
-        passes & !(FAST_FP | FAST_MUL_LEGACY)
+        passes & !FAST_MUL_LEGACY
     } else {
         passes
     }
 }
 
-/// Whether an AMD host runs the translation without fast float math: with it, lighting
-/// programs came out as solid black patches in shaded areas on RX 6000 and RX 7000 cards
-/// (issues #22, #23, #38), where NaN/Inf from fast math spreads through indirect light.
-/// ReVIve and SousaTrashBin/larp made the same programs strict.
+/// Whether an AMD host uses NaN/Inf-safe fast float math (`FAST_FP` with `0x19` instead of
+/// `0x1f`, and `FAST_MUL_LEGACY` off): with `nnan`/`ninf` (`0x02 | 0x04`) and `FAST_MUL_LEGACY`,
+/// lighting programs came out as solid black patches in shaded areas on RX 6000 and RX 7000
+/// cards (issues #22, #23, #38), where NaN/Inf spreads through indirect light.
 ///
-/// RX 9000 cards (RDNA 4) keep fast float math by default: there the strict form hangs the
-/// device on the first world frame in `Gather_Classified_0` (`c7feccae4e01e454`, #65) and
-/// leaves dark squares on edges against the sky (#58), and v1.2.3's fast form ran clean.
-/// `LARP_AMD_FAST_FP=1` keeps fast math on any AMD card, `=0` makes it strict on any.
+/// RX 9000 cards (RDNA 4) keep full fast float math (`0x1f` + `FAST_MUL_LEGACY`) by default:
+/// there the strict form hangs the device on the first world frame in `Gather_Classified_0`
+/// (`c7feccae4e01e454`, #65) and leaves dark squares on edges against the sky (#58), and
+/// v1.2.3's fast form ran clean. `LARP_AMD_FAST_FP=1` keeps full fast math on any AMD card,
+/// `=0` forces NaN/Inf-safe math on any, RDNA 4 included.
 pub fn amd_strict_fp() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let asked = *ASKED.get_or_init(|| read_amd_fast_fp(std::env::var("LARP_AMD_FAST_FP").ok().as_deref()));

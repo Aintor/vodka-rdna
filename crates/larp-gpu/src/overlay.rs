@@ -21,6 +21,16 @@ pub mod perf;
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+/// Number of overlay grid columns occupied by `c` (2 for CJK/fullwidth, 1 for ASCII).
+pub fn char_width(c: char) -> usize {
+    font::char_columns(c)
+}
+
+/// Display width of `text` in overlay grid columns.
+pub fn display_width(text: &str) -> usize {
+    font::display_width(text)
+}
+
 /// The colour of a span of text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -594,31 +604,37 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         fill(one, one, width.saturating_sub(one), (one + stripe).min(height), p.accent);
     }
     for (column, top, big, text, colour) in texts {
-        for (i, c) in text.chars().enumerate() {
-            let column = column + i as u32 * big;
-            if column + big > u32::from(panel.columns) {
+        let mut col = column;
+        for c in text.chars() {
+            let cw = font::char_columns(c) as u32;
+            let step = cw * big;
+            if col + step > u32::from(panel.columns) {
                 break;
             }
-            if c == ' ' {
+            if c == ' ' || c == '\u{3000}' {
+                col += step;
                 continue;
             }
             let glyph = font::glyph(c);
-            let left = look.margin + column * CELL_W + big;
+            let left = look.margin + col * CELL_W + big;
             // The picture's pixels for one of the glyph's.
             let k = look.scale * big as f32;
             let (x0, y0) = (px(left), px(top));
-            let x1 = px(left + glyph[0].len() as u32 * big).min(width);
-            let y1 = px(top + GLYPH_H * big).min(height);
+            let x1 = px(left + glyph.width as u32 * big).min(width);
+            let y1 = px(top + glyph.height as u32 * big).min(height);
             for y in y0..y1 {
                 let (v0, v1) = ((y - y0) as f32 / k, (y + 1 - y0) as f32 / k);
                 for x in x0..x1 {
                     let (u0, u1) = ((x - x0) as f32 / k, (x + 1 - x0) as f32 / k);
                     let mut cover = 0.0f32;
-                    for gy in (v0 as usize)..glyph.len().min(v1.ceil() as usize) {
+                    for gy in (v0 as usize)..glyph.height.min(v1.ceil() as usize) {
                         let tall = v1.min(gy as f32 + 1.0) - v0.max(gy as f32);
-                        for gx in (u0 as usize)..glyph[gy].len().min(u1.ceil() as usize) {
-                            if glyph[gy][gx] {
-                                cover += tall * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
+                        for gx in (u0 as usize)..glyph.width.min(u1.ceil() as usize) {
+                            let a = glyph.at(gx, gy);
+                            if a > 0 {
+                                cover += (f32::from(a) / 255.0)
+                                    * tall
+                                    * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
                             }
                         }
                     }
@@ -632,6 +648,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                     }
                 }
             }
+            col += step;
         }
     }
     Picture {
