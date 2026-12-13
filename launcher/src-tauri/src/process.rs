@@ -338,7 +338,36 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         return Ok(child);
     }
 
-    config::validate_path("bindings", &paths.bindings)?;
+    // A bindings.ini path kept in the config whose file is gone (a fresh install over the same
+    // folder, or the file deleted) gets the default bindings written back, or else the
+    // automatic location below, rather than refusing to start (#66). A path that names an
+    // existing file of another kind is still refused.
+    let configured_bindings = if paths.bindings.as_os_str().is_empty() {
+        None
+    } else {
+        let is_ini = paths
+            .bindings
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ini"));
+        if is_ini && !paths.bindings.exists() {
+            match crate::bindings::save(&paths.bindings, crate::bindings::Bindings::default()) {
+                Ok(_) => eprintln!(
+                    "bindings.ini was missing at {}: wrote the default bindings there",
+                    paths.bindings.display()
+                ),
+                Err(error) => eprintln!(
+                    "bindings.ini was missing at {} and could not be written ({error:#}): using the automatic location",
+                    paths.bindings.display()
+                ),
+            }
+        }
+        if paths.bindings.exists() {
+            config::validate_path("bindings", &paths.bindings)?;
+            Some(paths.bindings.clone())
+        } else {
+            None
+        }
+    };
     let data = config::data_dir(&paths.data_dir)?;
     child.env("LARP_DATA_DIR", data);
     let dlss_dir = resolve_runtime_dir(root, &paths.game_dir, "dlss", "nvngx_dlss.dll")
@@ -362,8 +391,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     if let Some(ref dir) = streamline_dir {
         child.env("LARP_STREAMLINE_DIR", dir);
     }
-    let bindings_file = if !paths.bindings.as_os_str().is_empty() {
-        Some(paths.bindings.clone())
+    let bindings_file = if let Some(configured) = configured_bindings {
+        Some(configured)
     } else {
         let candidate = paths.game_dir.join("bindings.ini");
         if candidate.is_file() {

@@ -1,8 +1,10 @@
 # Changelog
 
-## 1.4.0 — Safe AMD Fast-FP performance recovery, even frame pacing, and Chinese F10 menu
+## 1.4.0 — RX 9000 hang fix, safe AMD Fast-FP recovery, launcher bindings fix, even pacing, and Chinese F10 menu
 
-- **Safe AMD Fast-FP (`0x19`, no `nnan`/`ninf`)**: re-enables `FAST_FP` by default on AMD hosts (`shader_opt=16127`) to recover the ~8–15% GPU performance lost in v1.3.0–v1.3.3 (1-op `f16` conversions, `med3 -> saturate`, fast trig, `FMad`, `v_rcp_f32`, and `opt.rs` float folds) while stripping LLVM `nnan` (`0x02`) and `ninf` (`0x04`) flags so `amdxc64.dll` preserves NaN/Inf guards and avoids black shadow blocks. `FAST_MUL_LEGACY` stays off on AMD (`LARP_AMD_FAST_FP=1` restores full `0x1f` + `FAST_MUL_LEGACY`).
+- **RX 9000 (RDNA 4) no longer hangs on the first world frame (#76)**: full fast float math (`FAST_FP` `0x1f`, `FAST_MUL_LEGACY`) stays on by default on RX 9070 XT / 9070 / 9060 XT (Navi 48 `0x7550`–`0x755F`, Navi 44 `0x7590`–`0x759F`), fixing the `Gather_Classified_0` (`c7feccae4e01e454`, `0x887A0006`) hang (#65, #56, #60, #61, #67, #70–#73) and dark squares on sky edges (#58). `LARP_AMD_FAST_FP=1` forces full fast math on any AMD card; `LARP_AMD_FAST_FP=0` forces NaN/Inf-safe math on any AMD card, RDNA 4 included.
+- **Safe AMD Fast-FP (`0x19`, no `nnan`/`ninf`) on RX 6000 / RX 7000**: re-enables `FAST_FP` by default (`shader_opt=16127`) to recover the ~8–15% GPU performance lost in v1.3.0–v1.3.3 (1-op `f16` conversions, `med3 -> saturate`, fast trig, `FMad`, `v_rcp_f32`, and `opt.rs` float folds) while stripping LLVM `nnan` (`0x02`) and `ninf` (`0x04`) flags and keeping `FAST_MUL_LEGACY` off so `amdxc64.dll` preserves NaN/Inf guards and avoids black shadow patches (#22, #23, #38).
+- **Launcher: "Select an existing .ini file" on Play (#66, #76)**: if a saved `bindings.ini` path is missing (e.g. after a fresh install over the same folder), default bindings are recreated there or the automatic location is used instead of blocking launch.
 - **Default performance & visual tuning**:
   - `LARP_EVEN_PACING=1` enabled by default (`LARP_EVEN_PACING=0` disables) for steadier frame pacing.
   - `LARP_NO_AIM_VIGNETTE=1` (aim and speed vignette off by default; `aim_vignette=on`, `LARP_AIM_VIGNETTE=1`, or `LARP_NO_AIM_VIGNETTE=0` re-enables).
