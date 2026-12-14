@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.4.1-pre.2 — RDNA 2/3 shader & upscaler fixes, FSR FG HUD-less ring, hardware presets, Mods/Script Hooks, OG shader sync, and Diagnostic Mode
+
+- **GPU, Shader & Upscaler Fixes**:
+  - **RDNA 2 non-uniform descriptor index fix & cache key**: adds `LARP_HEAP_NONUNIFORM` (default-on for `0x3e28ebd6128bd351` on RDNA 2) and includes RDNA 2 and effective `LARP_KILLS_GO_ON` policy in shader-cache and pipeline-manifest keys.
+  - **RX 7600M XT (`0x73F0`, Navi 33) classification**: treats `0x73F0` as RDNA 3 rather than RDNA 2 so it stays in `glass_safe_device`.
+  - **FSR Frame Generation proxy HUD-less 4-frame ring**: rotates `proxy_hudless` across 4 buffers (`PROXY_HUDLESS_RING = 4`) so frame `N+1` never overwrites frame `N`'s HUD-less copy while the async proxy present thread is still interpolating.
+  - **FSR aliased-resource barrier ordering & version pinning**: resolves aliased host resources before recording `COMPUTE_READ` transitions in `fsr::dispatch`, and adds `LARP_FSR_VERSION` (e.g. `3.1` / `4.0`) to pin a specific FidelityFX upscaler provider.
+  - **XeSS improvements**: forwards the reactive/responsive mask, adds the Ultra Quality Plus (`<= 1.35x`) preset, and hooks XeSS output into post-upscale sharpening.
+  - **Sampler MIP bias**: prevents double-biasing DLSS when `LARP_MIP_BIAS` is explicitly set.
+  - **Portable face-rig replacement guard**: restricts `CS_FormulaOperation` (`0aa7934094794dbf`) replacement to AMD + Wine/RADV + Wave64 with matching portable heap slots.
+  - **DCC/HTILE SRV layout preservation & off-lock slab drop (#78)**: preserves DCC/HTILE compression on SRV layouts (opt-in via `LARP_KEEP_SRV_LAYOUT=1`) and drops replaced `ownedslab` heaps off-lock.
+  - **Long-run memory telemetry**: logs `placed_textures`, `placed_hosted`, `idle_lists`, `pooled_allocators`, `loose_windows`, and `ram_mb` in `cardmem` summaries.
+- **Launcher, Mods, Presets, Diagnostics & Controls**:
+  - **Hardware-gated Graphics Presets & AMD driver check**: adds `Low` / `Medium` / `High` / `Ultra` presets gated by VRAM & RAM (with manual override), plus AMD Adrenalin driver version detection (minimum baseline `26.11.2`).
+  - **Mods & Script Hooks manager**: adds launcher UI & runtime support (`LARP_SCRIPT_HOOKS`, loaded with `LOAD_WITH_ALTERED_SEARCH_PATH`) to manage `.dll`/`.asi` mods and folder-isolated script hooks.
+  - **Automatic OG VODKA shader sync**: launcher and `play.ps1` / `get-runtimes.ps1` sync the latest replacement shaders from `skuza-oss/vodka` with SHA-256 verification and offline local fallback.
+  - **Diagnostic Mode & Crash Minidumps**: adds launcher Diagnostic Mode (`LARP_DIAGNOSTIC`, `LARP_CRASH_LOG`, `LARP_CRASH_DUMP_DIR`), enables `TRACE` logging in release builds when requested, writes backtraces, loaded module lists, and Windows minidumps (`MiniDumpWriteDump`), and marks diagnostic env vars as runtime-only in the pipeline manifest.
+  - **PC Setup & Pipeline defaults**: adds Windows Defender exclusion check/apply and cache drive storage-tier detection (NVMe / SATA / HDD); enables `lazy_pipelines` by default and adds configurable `pipeline_workers`.
+  - **Controls default & presets**: defaults keyboard bindings to GTA V Default / Classic with one-click switching to GTA VI Standard, adds fallback save paths for `bindings.ini`, and updates Chinese/English F10 menu and launcher translations.
+
 ## 1.4.1-pre.1 — RT crash/hang fixes, warm-start 32-bit VA guard, 8–10 GB VRAM paging fixes, and performance/controls updates
 
 - **Fix random RT GPU page-fault hangs (`0x887A0006`) on Series X / high-FPS runs (#30, #84, #43, #42, #33)**: defer in-place TLAS `HEAP_SLOTS` hold swaps (`SwapShown`) until the rebuilding command list completes on the GPU, keep `prev_holds`/`prev_span` alive while a rebuild is pending, and hold replaced/evicted `Structure`s from `put()`/`gone()` on the command list so BLAS heaps are never freed while still traced.
