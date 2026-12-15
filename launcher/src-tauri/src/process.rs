@@ -209,6 +209,21 @@ pub fn runtime_dir(exe: &Path) -> Result<PathBuf> {
         .to_owned())
 }
 
+/// Whether Intel's XeSS frame generation is the generator for this launch:
+/// asked for by name, or the generator left on Auto where there is no DLSS
+/// frame generation (no Streamline) and Intel's frame generation and latency
+/// libraries are in `xess_dir`. FSR's frame generation trails the shadow and
+/// rear of a driven vehicle where XeSS's does not.
+fn xess_generates(generator: Option<&str>, streamline: bool, xess_dir: &Path) -> bool {
+    match generator {
+        Some("xess") => true,
+        None | Some("default") | Some("") => {
+            !streamline && xess_dir.join("libxess_fg.dll").is_file() && xess_dir.join("libxell.dll").is_file()
+        }
+        _ => false,
+    }
+}
+
 fn resolve_runtime_dir(root: &Path, game_dir: &Path, subdir: &str, marker: &str) -> Option<PathBuf> {
     [root.join(subdir), game_dir.join("bin").join(subdir)]
         .into_iter()
@@ -502,11 +517,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     let launch = &config.launch;
     let saved_settings = crate::settings::load(&paths.data_dir).unwrap_or_default();
-    let xess_fg_mult = if saved_settings
-        .get("frame_generator")
-        .map(String::as_str)
-        == Some("xess")
-    {
+    let xess_fg_mult = if xess_generates(
+        saved_settings.get("frame_generator").map(String::as_str),
+        streamline_dir.is_some(),
+        &xess_dir,
+    ) {
         match saved_settings.get("frame_generation").map(String::as_str) {
             Some("2x") => Some("2"),
             Some("3x") => Some("3"),
@@ -1497,6 +1512,23 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_generator_is_xess_where_its_files_are_and_streamline_is_not() {
+        let dir = std::env::temp_dir().join(format!("larp-xess-auto-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(xess_generates(Some("xess"), true, &dir));
+        assert!(!xess_generates(None, false, &dir), "no XeSS files");
+        fs::write(dir.join("libxess_fg.dll"), b"").unwrap();
+        fs::write(dir.join("libxell.dll"), b"").unwrap();
+        assert!(xess_generates(None, false, &dir));
+        assert!(xess_generates(Some("default"), false, &dir));
+        assert!(!xess_generates(None, true, &dir), "Streamline there: DLSS");
+        assert!(!xess_generates(Some("fsr"), false, &dir));
+        assert!(!xess_generates(Some("dlss"), false, &dir));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn cpp_exceptions_show_what_was_thrown() {

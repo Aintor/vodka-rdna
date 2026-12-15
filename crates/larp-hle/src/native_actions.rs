@@ -40,6 +40,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 use crate::modules::gameinput::menumouse::UiMode;
 use crate::modules::gameinput::mnk;
 
+mod control_names;
+mod dump;
+
 /// The build these RVAs belong to (preferred base `0x140000000`).
 pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
@@ -540,6 +543,10 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
         let subscribed = KBM_SUBSCRIBED.load(Ordering::Acquire);
         let due_scan = FORCE_RESCAN.swap(false, Ordering::AcqRel) || frame % SCAN_CADENCE == 0;
 
+        // Read-only control-table dump (`LARP_DUMP_CONTROLS=1`): snapshot under the lock,
+        // format & write after it is released.
+        let mut dump_snap: Option<(&'static str, dump::Snapshot)> = None;
+
         // SAFETY: acquires the control system's own lock around control/source-map reads & patches.
         unsafe {
             let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK_FN);
@@ -547,6 +554,11 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             lock(base + SYSTEM_LOCK);
             let mut st = engine_state();
             update_control_indices(base as u64, &mut st);
+            if dump::enabled()
+                && let Some(reason) = dump::due(frame, st.controls_len > 0, our_window_in_front())
+            {
+                dump_snap = Some((reason, dump::take(base as u64)));
+            }
             let (mg, matched_ctl) =
                 scan_minigame_active(base as u64, &st.minigame_ctls, &st.camera_look_ctls);
             if due_scan {
@@ -573,6 +585,10 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             }
             drop(st);
             unlock(base + SYSTEM_LOCK);
+        }
+
+        if let Some((reason, snap)) = dump_snap {
+            dump::write(&snap, reason, frame, subscribed);
         }
 
         if subscribed {
@@ -1391,6 +1407,16 @@ unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
         wheel_pulse().clear();
         None
     };
+    if larp_tracy::ON {
+        static LAST_WHEEL: Mutex<Option<WheelDir>> = Mutex::new(None);
+        let mut last = LAST_WHEEL.lock().unwrap_or_else(|e| e.into_inner());
+        if *last != wheel_dir {
+            if let Some(dir) = wheel_dir {
+                larp_tracy::message!("input: weapon wheel {:?} (radial={radial})", dir);
+            }
+            *last = wheel_dir;
+        }
+    }
 
     let vehicle_aim_allowed = in_world
         && !unlocked

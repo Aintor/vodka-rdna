@@ -262,7 +262,9 @@ Optional environment variables for troubleshooting are listed below. Restart the
 | Variable | Effect |
 | --- | --- |
 | `LARP_HITCH_MS=100` | Log frames of 100 ms or longer. Set to `0` to disable these reports. |
-| `LARP_THIN_PRIORITY=normal` | Restore the previous translator thread priority and Windows power policy. |
+| `LARP_THIN_PRIORITY=demand` | Default. List translator threads run at normal priority and are raised only while the game waits on them. `above` keeps them raised all the time (the behavior before this change); `normal` never raises them and restores the Windows power policy. |
+| `LARP_THIN_BOOST=highest` | Raise an awaited translator above the game's own threads instead of level with them. |
+| `LARP_DSTORAGE_YIELD_MS=4` | While the game waits on list translators, decompression workers pause up to this many milliseconds (20 at most) between reads. Off by default. |
 | `LARP_BG_ECORES=0` | Disable background efficiency-core placement on hybrid CPUs. |
 | `LARP_IN_WORLD_PIPELINE_WORKERS=2` | Limit pipeline workers after startup to two, capped by the startup worker count. |
 | `LARP_LAZY_PIPELINES=1` | Skip replay of the full pipeline list. Compute, bake, cull and previously used graphics pipelines still load at startup. Leave Lazy Pipeline Compilation off for the smoothest first visit to a scene. |

@@ -657,6 +657,45 @@ fn work(scheduler: &'static Scheduler) {
             scheduler.work.notify_all();
         }
         scheduler.finished.notify_all();
+        // The read is finished and published; before the next one the worker
+        // leaves the processors to the translators a submission waits for
+        // (`LARP_DSTORAGE_YIELD_MS`, off by default).
+        if yield_cap_ms() != 0 && larp_gpu::list::translators_awaited() {
+            drop(lanes);
+            yield_to_translators();
+            lanes = scheduler.lock();
+        }
+    }
+}
+
+// Ported code: VIctory Bogdy V2.4 (ByBogdy/victory-bogdy engine/v1 d38b4ba2,
+// `crates/bogdy-hle/src/modules/dstorage.rs`, GPL-3.0), adapted and renamed;
+// its scheduling credits the recompdev fork.
+
+/// `LARP_DSTORAGE_YIELD_MS=N` (unset or 0: off; 20 at most): after each read,
+/// a decompression worker waits (in 0.25 ms steps, at most N ms) while a
+/// title thread is blocked on list translators, so the workers do not share
+/// the processors with the threads the frame waits for. Reads are only
+/// delayed, never dropped or reordered. (VIctory Bogdy runs AMD with 4.)
+fn yield_cap_ms() -> u64 {
+    static CAP: OnceLock<u64> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let ms = yield_ms_for(std::env::var("LARP_DSTORAGE_YIELD_MS").ok().as_deref());
+        if ms != 0 {
+            tracing::info!(ms, "dstorage: workers yield to the list translators while a submission waits (LARP_DSTORAGE_YIELD_MS)");
+        }
+        ms
+    })
+}
+
+fn yield_ms_for(asked: Option<&str>) -> u64 {
+    asked.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0).min(20)
+}
+
+fn yield_to_translators() {
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(yield_cap_ms());
+    while larp_gpu::list::translators_awaited() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_micros(250));
     }
 }
 
@@ -1608,6 +1647,14 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn yield_switch_is_off_by_default_and_capped() {
+        assert_eq!(yield_ms_for(None), 0);
+        assert_eq!(yield_ms_for(Some("no")), 0);
+        assert_eq!(yield_ms_for(Some(" 4 ")), 4);
+        assert_eq!(yield_ms_for(Some("500")), 20);
+    }
 
     #[test]
     fn reads_refused_for_want_of_a_resource_are_tried_again() {

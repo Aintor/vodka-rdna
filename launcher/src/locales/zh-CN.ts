@@ -1058,6 +1058,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Textures −2": "贴图细节 −2 级",
   "Higher quality tiers unlock automatically based on your VRAM and RAM. Individual graphics settings are locked to ensure consistent stability.": "不同画质档位会根据你的显存和内存自动解锁。单项画面设置默认锁定，以保证统一稳定的运行表现。",
   "Override is active: all quality tiers and individual graphics settings are unlocked. Stability issues may occur.": "强制覆盖已开启：所有画质档位和单项画面设置均已解锁，但可能会出现稳定性问题。",
+  "Needs an NVIDIA GeForce RTX card.": "需要 NVIDIA GeForce RTX 显卡。",
   "Locked to the active graphics preset. Enable Override in Settings → Graphics to modify.": "已锁定为当前画质预设。如需修改，请在「设置 → 画面」中开启强制覆盖 (Override)。",
   "Graphics settings are locked to the \"{0}\" preset. To modify individual options, enable Override.": "画面设置已锁定为「{0}」预设。如需单独调整参数，请开启强制覆盖 (Override)。",
   "Force-enable Graphics Override?": "是否强制开启画面设置覆盖 (Override)？",

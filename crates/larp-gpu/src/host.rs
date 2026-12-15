@@ -1629,7 +1629,11 @@ pub(crate) const HITCH_REFLEX: usize = 6;
 pub(crate) const HITCH_FRAME_WAIT: usize = 7;
 pub(crate) const HITCH_HEAPFEED: usize = 8;
 pub(crate) const HITCH_PSO_WAIT: usize = 9;
-static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+/// Microseconds spent placing host textures in heaps (`texheap::texture`).
+pub(crate) const HITCH_TEX_MAKE: usize = 10;
+/// Host textures placed in heaps this frame (a count, not microseconds).
+pub(crate) const HITCH_TEX_COUNT: usize = 11;
+static HITCH_US: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[inline]
@@ -10689,6 +10693,12 @@ impl Host {
         // Tile mappings of the alias pool's reserved copies (`crate::poolheap`),
         // likewise ahead of the lists (larpcity/larp#5693).
         crate::poolheap::send(self);
+        // `LARP_SPARSE_CHECK`: every reserved chunk these lists hold has its
+        // mapping sent by now and counts a user (logs only).
+        if crate::sparse::check_on() {
+            let held: Vec<(u64, Vec<crate::sparse::SpanRef>)> = runs.iter().map(|l| (l.id(), l.held_spans())).collect();
+            crate::sparse::check(this_submission, &held);
+        }
         crate::submitzones::to(crate::submitzones::Place::CardBefore);
         let back = declared_writes(runs);
         let card = self.card_before(&back, flown, tail.as_ref(), prelude_sends.as_mut());
@@ -13028,6 +13038,16 @@ impl HostList {
         self.deferred().held.push(thing);
     }
 
+    /// The spans of reserved buffers the list holds ([`HostList::hold`]),
+    /// for `crate::sparse::check`.
+    pub(crate) fn held_spans(&self) -> Vec<crate::sparse::SpanRef> {
+        let mut out = Vec::new();
+        for thing in &self.deferred().held {
+            crate::rt::held_spans(thing.as_ref(), &mut out);
+        }
+        out
+    }
+
     /// The title's occlusion queries on the list (`crate::query`).
     pub(crate) fn queries(&self) -> &crate::query::OnList {
         &self.queries
@@ -14425,10 +14445,13 @@ impl Meter {
                     pre_prep_ms = format_args!("{:.1}", h_us[HITCH_PRE_PREP] as f64 / 1e3),
                     gpu_wait_ms = format_args!("{:.1}", h_us[HITCH_GPU_WAIT] as f64 / 1e3),
                     thin_wait_ms = format_args!("{:.1}", h_us[HITCH_THIN_WAIT] as f64 / 1e3),
+                    thin_boosts = crate::list::thin_boosts(),
                     reflex_ms = format_args!("{:.1}", h_us[HITCH_REFLEX] as f64 / 1e3),
                     frame_wait_ms = format_args!("{:.1}", h_us[HITCH_FRAME_WAIT] as f64 / 1e3),
                     heapfeed_ms = format_args!("{:.1}", h_us[HITCH_HEAPFEED] as f64 / 1e3),
                     pso_wait_ms = format_args!("{:.1}", h_us[HITCH_PSO_WAIT] as f64 / 1e3),
+                    tex_make_ms = format_args!("{:.1}", h_us[HITCH_TEX_MAKE] as f64 / 1e3),
+                    tex_made = h_us[HITCH_TEX_COUNT],
                     draws = frame_draws,
                     making = crate::pipeline::making(),
                     "hitch: frame interval exceeded threshold"

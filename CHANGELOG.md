@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.1-pre.3 — Green intro-frame fix, XeSS FG on Auto for AMD, FSR FG pause at speed, and demand-boosted translators
+
+- **Green frame after skipped intro movies**: before a Bink movie is skipped, its first frame is now decoded into the buffer, so the game no longer draws one all-zero (green) frame. Motion-blur scaling under frame generation now uses the requested multiplier, so entering the game no longer re-applies settings.
+- **Frame generation while driving**:
+  - **Auto picks XeSS on AMD**: with Frame generator on Auto, Intel XeSS frame generation is chosen when Streamline's files are absent and `libxess_fg.dll` + `libxell.dll` are in `xess\`. AMD hardware presets and One-Click Best Settings now use Auto. FSR 3.1 frame generation smears a driven vehicle's shadow and rear bumper into a trail; XeSS's does not.
+  - **FSR pauses at speed** (`LARP_FG_PAUSE_SPEED=N`, default 10 ≈ 36 km/h; `0` turns it off): above that camera speed FSR frame generation shows only the game's own frames, and resumes once the speed stays under 70% of it for 30 frames.
+  - **`LARP_FSR_FG_DEBUG=1`** draws FSR's debug view (motion vectors, optical flow, disocclusion) in place of generated frames.
+- **Fewer hitches while the game waits on list translation**:
+  - **Demand translator priority** (`LARP_THIN_PRIORITY=demand`, the new default): translator threads run at normal priority and are raised only while a game thread waits on them. `LARP_THIN_PRIORITY=above` restores the old always-above-normal behaviour; `LARP_THIN_BOOST=highest` raises one level higher.
+  - **Decompression yields to translators** (`LARP_DSTORAGE_YIELD_MS=N`, off by default, 20 at most).
+- **Sparse residency check** (`LARP_SPARSE_CHECK`, on by default): before each submit, logs a `sparse check:` error if a ray-tracing buffer block in use is not mapped, to diagnose RX 9070 XT hangs. Diagnostic only.
+
 ## 1.4.1-pre.2 — RDNA 2/3 shader & upscaler fixes, FSR FG HUD-less ring, hardware presets, Mods/Script Hooks, OG shader sync, and Diagnostic Mode
 
 - **GPU, Shader & Upscaler Fixes**:
