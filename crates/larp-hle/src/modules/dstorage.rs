@@ -502,7 +502,7 @@ fn total_ram_gib() -> Option<u64> {
 /// decompression workers to `memory_cap(ram_gib)` (4 at <=16 GiB, 6 at <=24 GiB,
 /// 8 above or if unknown; `GlobalMemoryStatusEx` rounds `ullTotalPhys >> 30`
 /// down, so 16/24/32/64 GiB hosts typically report 15/23/31/63 GiB) and
-/// `cpu_cap` (half of logical threads, capped at 8) keeps decode concurrency
+/// `cpu_cap` (clamped at 4 below 10 logical threads, half at 10–11, 8 at 12+) keeps decode concurrency
 /// responsive without oversubscribing memory or CPU while workers run at
 /// `THREAD_PRIORITY_BELOW_NORMAL`. Explicit `LARP_DSTORAGE_WORKERS` /
 /// `DARNER_DSTORAGE_WORKERS` stays uncapped by RAM (`clamp(1, 64)`).
@@ -523,7 +523,7 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
     } else if parallelism >= 8 {
         (parallelism / 2).max(4)
     } else {
-        parallelism.max(1)
+        parallelism.clamp(1, 4)
     };
     cpu_cap.min(memory_cap(ram_gib))
 }
@@ -1693,7 +1693,10 @@ mod queue_tests {
         assert_eq!(dstorage_workers_for(Some(63), 32), 8);
         assert_eq!(dstorage_workers_for(Some(128), 32), 8);
         assert_eq!(dstorage_workers_for(None, 12), 8);
+        assert_eq!(dstorage_workers_for(Some(32), 10), 5);
         assert_eq!(dstorage_workers_for(Some(32), 8), 4);
+        assert_eq!(dstorage_workers_for(Some(32), 7), 4);
+        assert_eq!(dstorage_workers_for(Some(32), 6), 4);
         assert_eq!(dstorage_workers_for(Some(32), 4), 4);
         assert_eq!(dstorage_workers_for(Some(16), 0), 1);
 
