@@ -1188,6 +1188,11 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// Single-predecessor `LaneExit::Jump` back-edge latches whose iteration
+    /// limit is folded into the predecessor branch (`pred -> (latch, header)`).
+    latch_guard_pred: HashMap<usize, (usize, usize)>,
+    /// Incremented counter value computed at `pred` for each guarded `latch`.
+    latch_guard_next: HashMap<usize, Option<V>>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
     /// What is overridden for this one program ([`super::by_hash`]).
@@ -2815,6 +2820,49 @@ pub fn host_is_amd() -> bool {
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether a wave-uniform (`alike`) `v_readfirstlane_b32` must still emit an
+/// unguarded `dx.op.waveReadLaneFirst.i32` on this host.
+///
+/// On AMD (`amdxc64.dll`), vector memory loads (`bufferLoad`, `textureLoad`)
+/// write VGPRs that LLVM AMDGPU uniformity analysis treats as divergent
+/// unless scalarized by `WaveReadLaneFirst`; eliding it turns uniform
+/// scalar branches into divergent EXEC-masked branches and causes severe
+/// VGPR / scratch spilling (e.g. `CS_ScreenProbes_ActivateRays`: 256 VGPRs,
+/// 3040 B scratch spill). `fold_uniform_wave_reads` still removes genuinely
+/// SGPR-uniform reads (constants, cbuffer loads, `groupId`).
+fn keep_uniform_first_lane_for(is_amd: bool) -> bool {
+    is_amd
+}
+
+/// Natural loop body nodes for `header`, computed by walking predecessors
+/// backward from reachable back-edge sources (`rpo[header] <= rpo[q]`).
+fn natural_loop_nodes(
+    p: &Program,
+    block: &[Option<usize>],
+    rpo: &[usize],
+    header: usize,
+) -> HashSet<usize> {
+    let mut nodes = HashSet::new();
+    nodes.insert(header);
+    let mut work: Vec<usize> = p.blocks[header]
+        .preds
+        .iter()
+        .copied()
+        .filter(|&q| block[q].is_some() && rpo[header] <= rpo[q])
+        .collect();
+    for &q in &work {
+        nodes.insert(q);
+    }
+    while let Some(u) = work.pop() {
+        for &up in &p.blocks[u].preds {
+            if block[up].is_some() && nodes.insert(up) {
+                work.push(up);
+            }
+        }
+    }
+    nodes
+}
+
 static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Tells the translator whether the host GPU is an RX 6000 card (RDNA 2,
@@ -3870,6 +3918,8 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            latch_guard_pred: HashMap::new(),
+            latch_guard_next: HashMap::new(),
             abort: None,
             rules: super::by_hash::current(),
             meets: Vec::new(),
@@ -4545,6 +4595,60 @@ impl<'a> Lower<'a> {
                 let phi = self.s.m.phi(blk, self.s.t.i32);
                 self.counters.insert(b, (phi, Vec::new()));
             }
+        }
+        // Route single-predecessor `LaneExit::Jump` loop-limit exits through the
+        // predecessor branch's natural loop exit rather than a shared `ret void`
+        // `abort_block`, avoiding multi-exit `StructurizeCFG` EXEC-mask blowup.
+        let mut loop_cache: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for &b in &order {
+            let LaneExit::Jump(header) = self.x.st.exits[b] else {
+                continue;
+            };
+            if !self.counters.contains_key(&header)
+                || self.rpo[header] > self.rpo[b]
+                || b == header
+                || self.counters.contains_key(&b)
+            {
+                continue;
+            }
+            let mut preds = p.blocks[b]
+                .preds
+                .iter()
+                .copied()
+                .filter(|&q| self.block[q].is_some());
+            let (Some(pred), None) = (preds.next(), preds.next()) else {
+                continue;
+            };
+            if self.rpo[header] > self.rpo[pred]
+                || self.rpo[pred] >= self.rpo[b]
+                || self.latch_guard_pred.contains_key(&pred)
+            {
+                continue;
+            }
+            let LaneExit::Branch { taken, not_taken, .. } = self.x.st.exits[pred] else {
+                continue;
+            };
+            if taken == not_taken {
+                continue;
+            }
+            let other = if taken == b {
+                not_taken
+            } else if not_taken == b {
+                taken
+            } else {
+                continue;
+            };
+            if self.counters.contains_key(&other) && self.rpo[other] <= self.rpo[pred] {
+                continue;
+            }
+            let loop_nodes = loop_cache
+                .entry(header)
+                .or_insert_with(|| natural_loop_nodes(p, &self.block, &self.rpo, header));
+            if loop_nodes.contains(&other) {
+                continue;
+            }
+            self.latch_guard_pred.insert(pred, (b, header));
+            self.latch_guard_next.insert(b, None);
         }
         if !self.left.is_empty() {
             // the innermost region around each block is that of the branch lowered last
@@ -12189,6 +12293,11 @@ impl<'a> Lower<'a> {
                     // Every lane of the console wave holds the same there (`alike`), inside
                     // EXEC or not: the first lane's value is this lane's own. No other lane
                     // is asked, so it does not matter which lanes the host runs together.
+                    if keep_uniform_first_lane_for(host_is_amd()) {
+                        let (r, _) = self.first_lane(a, None);
+                        let r = self.helper_reads_own(a, r);
+                        return int(self, r);
+                    }
                     return int(self, a);
                 }
                 let (mine, any) = self.first_lane(a, guard);
@@ -15806,9 +15915,18 @@ impl<'a> Lower<'a> {
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
-                let ok = self.count_iteration(t, pred::IULT);
-                let abort = self.abort_block();
-                Term::CondBr(ok, self.block[t].expect("reachable"), abort)
+                if let Some(Some(next)) = self.latch_guard_next.get(&b).copied() {
+                    self.counters
+                        .get_mut(&t)
+                        .expect("header")
+                        .1
+                        .push((next, self.cur));
+                    Term::Br(self.block[t].expect("reachable"))
+                } else {
+                    let ok = self.count_iteration(t, pred::IULT);
+                    let abort = self.abort_block();
+                    Term::CondBr(ok, self.block[t].expect("reachable"), abort)
+                }
             }
             LaneExit::Jump(t) => {
                 self.enter_loop(b, t, self.cur);
@@ -15911,6 +16029,17 @@ impl<'a> Lower<'a> {
                 } else if back(self, not_taken) {
                     let stop = self.count_iteration(not_taken, pred::IUGE);
                     self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                } else if let Some(&(latch, header)) = self.latch_guard_pred.get(&b) {
+                    if taken == latch {
+                        let (ok, next) = self.count_iteration_value(header, pred::IULT);
+                        self.latch_guard_next.insert(latch, Some(next));
+                        self.s.m.bin(self.cur, Bin::And, cond, ok)
+                    } else {
+                        debug_assert_eq!(not_taken, latch);
+                        let (stop, next) = self.count_iteration_value(header, pred::IUGE);
+                        self.latch_guard_next.insert(latch, Some(next));
+                        self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                    }
                 } else {
                     cond
                 };
@@ -15960,9 +16089,9 @@ impl<'a> Lower<'a> {
     }
 
     /// A back edge to header `to` (a back edge keeps its block, no
-    /// critical-edge block): the count goes up; the result compares it with
-    /// [`LOOP_LIMIT`] by `p` (below: go on; at or above: stop).
-    fn count_iteration(&mut self, to: usize, p: u8) -> V {
+    /// critical-edge block): increments its iteration counter and compares
+    /// against [`LOOP_LIMIT`] by `p`, returning `(cmp_result, next_count)`.
+    fn count_iteration_value(&mut self, to: usize, p: u8) -> (V, V) {
         let c = self.cur;
         let (phi, _) = self.counters[&to];
         let one = self.s.m.i32(1);
@@ -15996,6 +16125,13 @@ impl<'a> Lower<'a> {
             self.s.report_loop(self.cur, super::by_hash::current_hash(), offset);
             self.end_guarded(at, &[]);
         }
+        (over, next)
+    }
+
+    /// A back edge to header `to`: increments the counter, pushes `(next, self.cur)`
+    /// to `counters[to]`, and returns the [`LOOP_LIMIT`] comparison result.
+    fn count_iteration(&mut self, to: usize, p: u8) -> V {
+        let (over, next) = self.count_iteration_value(to, p);
         self.counters
             .get_mut(&to)
             .expect("header")
@@ -16099,6 +16235,7 @@ impl<'a> Lower<'a> {
                     && self.rpo[not_taken] > self.rpo[q]
                     && !st.wide.contains(&q)
                     && !way
+                    && !self.latch_guard_pred.contains_key(&q)
                 {
                     k.clone_from(&known);
                     k.push((when, taken == b));
@@ -17113,7 +17250,7 @@ pub(super) mod int_image_load_tests {
 
 #[cfg(test)]
 mod user_zero_tests {
-    use super::user_zero_for;
+    use super::{keep_uniform_first_lane_for, user_zero_for};
     use crate::native::HwStage;
 
     #[test]
@@ -17122,5 +17259,289 @@ mod user_zero_tests {
         assert!(user_zero_for(true, HwStage::Vs));
         assert!(!user_zero_for(true, HwStage::Cs));
         assert!(!user_zero_for(false, HwStage::Ps));
+    }
+
+    #[test]
+    fn only_amd_keeps_uniform_first_lane_for_scalarization() {
+        assert!(keep_uniform_first_lane_for(true));
+        assert!(!keep_uniform_first_lane_for(false));
+    }
+}
+
+#[cfg(test)]
+mod loop_limit_tests {
+    use super::int_image_load_tests;
+    use super::{lower, natural_loop_nodes};
+    use crate::native::{
+        ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
+    };
+    use crate::{io, ir, resource, structure};
+
+    const fn s_branch(rel_dwords: i16) -> u32 {
+        0xBF80_0000 | 0x02 << 16 | (rel_dwords as u16) as u32
+    }
+
+    const fn s_cmp_eq_u32(src0: u8, src1: u8) -> u32 {
+        0xBF00_0000 | 0x06 << 16 | (src1 as u32) << 8 | src0 as u32
+    }
+
+    const fn s_cbranch_scc0(rel_dwords: i16) -> u32 {
+        0xBF80_0000 | 0x04 << 16 | (rel_dwords as u16) as u32
+    }
+
+    const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
+        0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
+    }
+
+    const fn s_load_dwordx4(dst: u8, base: u8) -> [u32; 2] {
+        [
+            0x3D << 26 | 0x02 << 18 | (dst as u32) << 6 | (base as u32 >> 1),
+            125 << 25,
+        ]
+    }
+
+    const fn s_load_dwordx8(dst: u8, base: u8) -> [u32; 2] {
+        [
+            0x3D << 26 | 0x03 << 18 | (dst as u32) << 6 | (base as u32 >> 1),
+            125 << 25,
+        ]
+    }
+
+    const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
+        0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    const fn vop2(op: u8, vdst: u8, vsrc1: u8, src0: u16) -> u32 {
+        (op as u32) << 25 | (vdst as u32) << 17 | (vsrc1 as u32) << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    const fn vop3(op: u16, vdst: u8, src0: u16, src1: u16, src2: u16) -> [u32; 2] {
+        [
+            0x35 << 26 | (op as u32 & 0x3FF) << 16 | vdst as u32,
+            (src2 as u32 & 0x1FF) << 18 | (src1 as u32 & 0x1FF) << 9 | (src0 as u32 & 0x1FF),
+        ]
+    }
+
+    fn count_bitcode_rets_and_const(dxil: &[u8], target_i32: i64) -> (usize, bool) {
+        let start = dxil
+            .windows(4)
+            .position(|w| w == b"BC\xc0\xde")
+            .expect("BC magic in DXIL");
+        let bc = &dxil[start + 4..];
+        struct Bits<'a> {
+            data: &'a [u8],
+            pos: usize,
+        }
+        impl Bits<'_> {
+            fn read(&mut self, n: usize) -> u64 {
+                let mut v = 0u64;
+                for i in 0..n {
+                    let byte = self.data[self.pos / 8];
+                    let bit = (byte >> (self.pos % 8)) & 1;
+                    v |= u64::from(bit) << i;
+                    self.pos += 1;
+                }
+                v
+            }
+            fn vbr(&mut self, width: usize) -> u64 {
+                let mask = (1u64 << (width - 1)) - 1;
+                let mut v = 0u64;
+                let mut shift = 0;
+                loop {
+                    let chunk = self.read(width);
+                    v |= (chunk & mask) << shift;
+                    if chunk >> (width - 1) == 0 {
+                        return v;
+                    }
+                    shift += width - 1;
+                }
+            }
+            fn align32(&mut self) {
+                let rem = self.pos % 32;
+                if rem != 0 {
+                    self.pos += 32 - rem;
+                }
+            }
+        }
+        let encoded = if target_i32 >= 0 {
+            (target_i32 as u64) << 1
+        } else {
+            ((-target_i32 as u64) << 1) | 1
+        };
+        let mut b = Bits { data: bc, pos: 0 };
+        let mut stack: Vec<(u64, usize)> = Vec::new();
+        let mut rets = 0usize;
+        let mut has_target_const = false;
+        while b.pos + 2 <= bc.len() * 8 {
+            let width = stack.last().map_or(2, |s| s.1);
+            let abbrev = b.read(width);
+            match abbrev {
+                0 => {
+                    b.align32();
+                    if stack.pop().is_none() {
+                        break;
+                    }
+                }
+                1 => {
+                    let id = b.vbr(8);
+                    let new_width = b.vbr(4) as usize;
+                    b.align32();
+                    let _len_words = b.read(32);
+                    stack.push((id, new_width));
+                }
+                3 => {
+                    let code = b.vbr(6);
+                    let n = b.vbr(6) as usize;
+                    let mut ops = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        ops.push(b.vbr(6));
+                    }
+                    let blk = stack.last().map(|s| s.0);
+                    if blk == Some(12) && code == 10 {
+                        rets += 1;
+                    } else if blk == Some(11) && code == 4 && ops.first() == Some(&encoded) {
+                        has_target_const = true;
+                    }
+                }
+                _ => break,
+            }
+        }
+        (rets, has_target_const)
+    }
+
+    #[test]
+    fn jump_latch_while_loop_gates_at_natural_exit_without_abort_ret() {
+        let _ = int_image_load_tests::dxil_names;
+        // Entry loads image into v5 and moves v5 to v6; header checks v6 == 0,
+        // branching out to exit (forward) or falling through to latch which
+        // adds v3 (non-literal) to v6 and jumps back to header.
+        let mut words = vec![s_mov_b32(5, 0x80), s_mov_b32(7, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(&s_load_dwordx8(16, 6));
+        for i in 0..4u8 {
+            words.push(vop1(0x001, i + 1, i as u16));
+        }
+        // image_load v5, v[1:2], s[16:23] dmask:0x1
+        words.extend_from_slice(&[
+            0x3C << 26 | 1 << 8 | 1 << 3,
+            ((16u32 >> 2) & 0x1F) << 16 | (5u32) << 8 | 1,
+        ]);
+        words.push(vop1(0x001, 6, 256 + 5));
+        // Header (branch target of s_branch below):
+        let header_idx = words.len();
+        words.extend_from_slice(&vop3(0x360, 2, 256 + 6, 128, 0));
+        words.push(s_cmp_eq_u32(2, 128));
+        // Skip latch (2 words: vop2 + s_branch) if s2 != 0.
+        words.push(s_cbranch_scc0(2));
+        // Latch: v_add_nc_u32 v6, v3, v6; s_branch header
+        words.push(vop2(0x25, 6, 6, 256 + 3));
+        let branch_idx = words.len();
+        let rel = header_idx as isize - (branch_idx as isize + 1);
+        words.push(s_branch(rel as i16));
+        // Exit:
+        words.push(vop1(0x001, 0, 256 + 6));
+        words.extend_from_slice(&[
+            0x38 << 26 | 0x1C << 18,
+            0x80 << 24 | ((8u32 >> 2) & 0x1F) << 16,
+        ]);
+        words.push(0xBF81_0000); // s_endpgm
+
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![
+                RootParam {
+                    root: RootType::Constants,
+                    table_offset_dwords: 0,
+                    sgprs: 4,
+                    base_register: 0,
+                    user_data: 0,
+                    slot: 0,
+                },
+                RootParam {
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    sgprs: 1,
+                    base_register: 0,
+                    user_data: 4,
+                    slot: 1,
+                },
+                RootParam {
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    sgprs: 1,
+                    base_register: 0,
+                    user_data: 6,
+                    slot: 2,
+                },
+            ],
+            used: vec![
+                UsedResource {
+                    kind: ResourceType::Uav,
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 4,
+                    user_data: 4,
+                    slot: 1,
+                },
+                UsedResource {
+                    kind: ResourceType::Srv,
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 8,
+                    user_data: 6,
+                    slot: 2,
+                },
+            ],
+            io: StageIo::Cs(ComputeIo {
+                rsrc2: 7 << 1,
+                threads: [1, 1, 1],
+            }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let order = ir::reverse_postorder(&p.blocks);
+        let mut rpo = vec![usize::MAX; p.blocks.len()];
+        for (n, &b) in order.iter().enumerate() {
+            rpo[b] = n;
+        }
+        let block: Vec<Option<usize>> = rpo
+            .iter()
+            .map(|&r| if r == usize::MAX { None } else { Some(r) })
+            .collect();
+        let hdr_ir = order
+            .iter()
+            .copied()
+            .find(|&b| p.blocks[b].preds.iter().any(|&q| rpo[b] <= rpo[q]))
+            .expect("loop header in IR");
+        let loop_nodes = natural_loop_nodes(&p, &block, &rpo, hdr_ir);
+        assert!(loop_nodes.contains(&hdr_ir));
+        assert!(loop_nodes.len() >= 2, "{loop_nodes:?}");
+
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let lowered = lower(&super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            prims: Vec::new(),
+            mesh_stride: 0,
+        })
+        .expect("lower");
+
+        let (rets, has_4096) = count_bitcode_rets_and_const(&lowered.dxil, 4096);
+        assert_eq!(rets, 1, "expected single natural ret void without abort_block");
+        assert!(has_4096, "expected 4096 compute loop limit to remain present");
     }
 }
