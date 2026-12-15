@@ -141,7 +141,7 @@ fn finish_constant_copies(host: &Host, list: &HostList, queue: usize) {
 fn card_constant_pool_reuses_slabs_after_release_reset_and_drop() {
     let host = host().expect("a D3D12 device with enhanced barriers");
     println!("D3D12 adapter: {}", adapter_name(host));
-    let _submission = host.submitted.lock().unwrap();
+    let _submission = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
     let source = host.uav_buffer(Pool::Diagnostics, 1 << 20).unwrap();
     let shadow = crate::shadow::Shadow::pieces(source, 0x10000, 1 << 20);
     let copy = |list: &HostList, size| list.card_constants_at(&shadow, 0x10000, size).unwrap();
@@ -173,12 +173,17 @@ fn card_constant_pool_reuses_slabs_after_release_reset_and_drop() {
         // The second iteration takes the slab returned by dropping the first list.
     }
     compute.close();
+    if host.messages.is_some() {
+        assert_eq!(host.log_messages(), None, "D3D12 debug-layer errors");
+        println!("D3D12 debug layer reported no errors");
+    }
 }
 
 #[test]
 #[ignore = "requires an isolated D3D12 test process to measure Bind allocations"]
 fn card_constant_pool_limits_spare_vram_after_release() {
     let host = host().expect("a D3D12 device with enhanced barriers");
+    let _submission = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
     let source = host.uav_buffer(Pool::Diagnostics, 1 << 20).unwrap();
     let shadow = crate::shadow::Shadow::pieces(source, 0x10000, 1 << 20);
     let bind_bytes = || crate::hostmem::now().pools[Pool::Bind as usize][crate::hostmem::Place::Card as usize];
