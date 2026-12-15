@@ -782,6 +782,10 @@ impl UniformJoins {
 }
 
 pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
+    lower_with_report(parts, super::loop_report())
+}
+
+fn lower_with_report(parts: &Parts, report_loop: bool) -> Result<Lowered, ShaderError> {
     let _zone = larp_tracy::zone!("shader: lower");
     let shared = Shared::of(parts);
     let mut bad = HashMap::new();
@@ -789,7 +793,9 @@ pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
     loop {
         // The kills are counted for the attempt that stands, not for each one tried.
         LIVE_QUADS.set([0; 2]);
-        match Lower::new(parts, &shared, &bad, &ask, &together, &wavewise).run() {
+        let mut l = Lower::new(parts, &shared, &bad, &ask, &together, &wavewise);
+        l.report_loop = report_loop;
+        match l.run() {
             Ok(l) if l.mesh_class.is_some() && !super::meshexact::forced() => {
                 meshcounts::settled(parts, &l);
                 return Ok(l);
@@ -1188,6 +1194,13 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// Single-predecessor `LaneExit::Jump` back-edge latches whose iteration
+    /// limit is folded into the predecessor branch (`pred -> (latch, header)`).
+    latch_guard_pred: HashMap<usize, (usize, usize)>,
+    /// Incremented counter value computed at `pred` for each guarded `latch`.
+    latch_guard_next: HashMap<usize, Option<V>>,
+    /// Whether `LARP_LOOP_REPORT` instrumentation is emitted for loop limits.
+    report_loop: bool,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
     /// What is overridden for this one program ([`super::by_hash`]).
@@ -2830,6 +2843,35 @@ fn keep_uniform_first_lane_for(is_amd: bool) -> bool {
     is_amd
 }
 
+/// Natural loop body nodes for `header`, computed by walking predecessors
+/// backward from reachable back-edge sources (`rpo[header] <= rpo[q]`).
+fn natural_loop_nodes(
+    p: &Program,
+    block: &[Option<usize>],
+    rpo: &[usize],
+    header: usize,
+) -> HashSet<usize> {
+    let mut nodes = HashSet::new();
+    nodes.insert(header);
+    let mut work: Vec<usize> = p.blocks[header]
+        .preds
+        .iter()
+        .copied()
+        .filter(|&q| block[q].is_some() && rpo[header] <= rpo[q])
+        .collect();
+    for &q in &work {
+        nodes.insert(q);
+    }
+    while let Some(u) = work.pop() {
+        for &up in &p.blocks[u].preds {
+            if block[up].is_some() && nodes.insert(up) {
+                work.push(up);
+            }
+        }
+    }
+    nodes
+}
+
 static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Tells the translator whether the host GPU is an RX 6000 card (RDNA 2,
@@ -3899,6 +3941,9 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            latch_guard_pred: HashMap::new(),
+            latch_guard_next: HashMap::new(),
+            report_loop: super::loop_report(),
             abort: None,
             rules: super::by_hash::current(),
             meets: Vec::new(),
@@ -4574,6 +4619,61 @@ impl<'a> Lower<'a> {
                 let phi = self.s.m.phi(blk, self.s.t.i32);
                 self.counters.insert(b, (phi, Vec::new()));
             }
+        }
+        // Route single-predecessor `LaneExit::Jump` loop-limit exits through the
+        // predecessor branch's natural loop exit (matching `LaneExit::Branch`
+        // back-edges) rather than a synthetic `ret void` `abort_block`, avoiding
+        // multi-exit `StructurizeCFG` EXEC-mask blowup.
+        let mut loop_cache: HashMap<usize, HashSet<usize>> = HashMap::new();
+        for &b in &order {
+            let LaneExit::Jump(header) = self.x.st.exits[b] else {
+                continue;
+            };
+            if !self.counters.contains_key(&header)
+                || self.rpo[header] > self.rpo[b]
+                || b == header
+                || self.counters.contains_key(&b)
+            {
+                continue;
+            }
+            let mut preds = p.blocks[b]
+                .preds
+                .iter()
+                .copied()
+                .filter(|&q| self.block[q].is_some());
+            let (Some(pred), None) = (preds.next(), preds.next()) else {
+                continue;
+            };
+            if self.rpo[header] > self.rpo[pred]
+                || self.rpo[pred] >= self.rpo[b]
+                || self.latch_guard_pred.contains_key(&pred)
+            {
+                continue;
+            }
+            let LaneExit::Branch { taken, not_taken, .. } = self.x.st.exits[pred] else {
+                continue;
+            };
+            if taken == not_taken {
+                continue;
+            }
+            let other = if taken == b {
+                not_taken
+            } else if not_taken == b {
+                taken
+            } else {
+                continue;
+            };
+            if self.counters.contains_key(&other) && self.rpo[other] <= self.rpo[pred] {
+                continue;
+            }
+            let loop_nodes = loop_cache
+                .entry(header)
+                .or_insert_with(|| natural_loop_nodes(p, &self.block, &self.rpo, header));
+            if loop_nodes.contains(&other) {
+                continue;
+            }
+            self.latch_guard_pred.insert(pred, (b, header));
+            self.latch_guard_next.insert(b, None);
         }
         if !self.left.is_empty() {
             // the innermost region around each block is that of the branch lowered last
@@ -15856,9 +15956,18 @@ impl<'a> Lower<'a> {
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
-                let ok = self.count_iteration(t, pred::IULT);
-                let abort = self.abort_block();
-                Term::CondBr(ok, self.block[t].expect("reachable"), abort)
+                if let Some(Some(next)) = self.latch_guard_next.get(&b).copied() {
+                    self.counters
+                        .get_mut(&t)
+                        .expect("header")
+                        .1
+                        .push((next, self.cur));
+                    Term::Br(self.block[t].expect("reachable"))
+                } else {
+                    let ok = self.count_iteration(t, pred::IULT);
+                    let abort = self.abort_block();
+                    Term::CondBr(ok, self.block[t].expect("reachable"), abort)
+                }
             }
             LaneExit::Jump(t) => {
                 self.enter_loop(b, t, self.cur);
@@ -15961,6 +16070,19 @@ impl<'a> Lower<'a> {
                 } else if back(self, not_taken) {
                     let stop = self.count_iteration(not_taken, pred::IUGE);
                     self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                } else if let Some(&(latch, header)) = self.latch_guard_pred.get(&b) {
+                    if taken == latch {
+                        let (ok, next) =
+                            self.count_iteration_value(header, pred::IULT, true, Some((cond, true)));
+                        self.latch_guard_next.insert(latch, Some(next));
+                        self.s.m.bin(self.cur, Bin::And, cond, ok)
+                    } else {
+                        debug_assert_eq!(not_taken, latch);
+                        let (stop, next) =
+                            self.count_iteration_value(header, pred::IUGE, true, Some((cond, false)));
+                        self.latch_guard_next.insert(latch, Some(next));
+                        self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                    }
                 } else {
                     cond
                 };
@@ -15992,7 +16114,7 @@ impl<'a> Lower<'a> {
             LaneExit::Indirect => return Err(unsupported(offset, "an indirect jump")),
         };
         let _ = Exit::End;
-        if super::loop_report() {
+        if self.report_loop {
             // (a back edge with the loop report ends in a later block: `count_iteration`)
             self.tail[b] = Some(self.cur);
         }
@@ -16009,14 +16131,28 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// A back edge to header `to` (a back edge keeps its block, no
-    /// critical-edge block): the count goes up; the result compares it with
-    /// [`LOOP_LIMIT`] by `p` (below: go on; at or above: stop).
-    fn count_iteration(&mut self, to: usize, p: u8) -> V {
+    /// Checks and advances the iteration counter for loop header `to`,
+    /// returning `(cmp_result, next_count)`.
+    ///
+    /// When `compare_before_increment` is true (pre-latch gating before entering
+    /// the latch), `phi` is compared against [`LOOP_LIMIT`] so the loop body
+    /// runs the full `limit` iterations before stopping; otherwise `next` is
+    /// compared on the back edge itself. When `report_loop` is active and
+    /// `would_loop` is supplied as `(cond, latch_on_true)`, reporting is gated on
+    /// lanes whose original branch condition wanted to enter the latch so
+    /// loops exiting naturally on their last allowed iteration are not reported.
+    fn count_iteration_value(
+        &mut self,
+        to: usize,
+        p: u8,
+        compare_before_increment: bool,
+        would_loop: Option<(V, bool)>,
+    ) -> (V, V) {
         let c = self.cur;
         let (phi, _) = self.counters[&to];
         let one = self.s.m.i32(1);
         let next = self.s.m.bin(c, Bin::Add, phi, one);
+        let checked = if compare_before_increment { phi } else { next };
         // Per stage unless the switch names one: a loop that never meets its
         // exit (a count read from a buffer the host has not got yet, say)
         // runs to the limit in every lane. A million iterations a pixel
@@ -16035,17 +16171,37 @@ impl<'a> Lower<'a> {
             named => named,
         };
         let limit = self.s.m.i32(limit);
-        let over = self.s.m.cmp(c, p, next, limit);
-        if super::loop_report() {
+        let over = self.s.m.cmp(c, p, checked, limit);
+        if self.report_loop {
             // The loop report: the lanes the limit stops here say which
             // program and loop, in a block only they run. The back edge
             // then leaves from the block after it (`self.cur`).
-            let stop = if p == pred::IUGE { over } else { self.s.m.cmp(c, pred::IUGE, next, limit) };
+            let at_limit = if p == pred::IUGE {
+                over
+            } else {
+                self.s.m.cmp(c, pred::IUGE, checked, limit)
+            };
+            let stop = match would_loop {
+                Some((cond_v, true)) => self.s.m.bin(c, Bin::And, cond_v, at_limit),
+                Some((cond_v, false)) => {
+                    let t = self.s.m.bool(true);
+                    let want = self.s.m.bin(c, Bin::Xor, cond_v, t);
+                    self.s.m.bin(c, Bin::And, want, at_limit)
+                }
+                None => at_limit,
+            };
             let at = self.begin_guarded(Some(stop));
             let offset = self.x.p.blocks[to].offset as u32;
             self.s.report_loop(self.cur, super::by_hash::current_hash(), offset);
             self.end_guarded(at, &[]);
         }
+        (over, next)
+    }
+
+    /// A back edge to header `to`: increments the counter, pushes `(next, self.cur)`
+    /// to `counters[to]`, and returns the [`LOOP_LIMIT`] comparison result.
+    fn count_iteration(&mut self, to: usize, p: u8) -> V {
+        let (over, next) = self.count_iteration_value(to, p, false, None);
         self.counters
             .get_mut(&to)
             .expect("header")
@@ -16149,6 +16305,7 @@ impl<'a> Lower<'a> {
                     && self.rpo[not_taken] > self.rpo[q]
                     && !st.wide.contains(&q)
                     && !way
+                    && !self.latch_guard_pred.contains_key(&q)
                 {
                     k.clone_from(&known);
                     k.push((when, taken == b));
@@ -17319,6 +17476,541 @@ mod user_zero_tests {
         assert!(
             !non_amd_names.iter().any(|n| n.starts_with("dx.op.waveReadLaneFirst")),
             "expected non-AMD lowering to omit uniform dx.op.waveReadLaneFirst: {non_amd_names:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod loop_limit_tests {
+    use std::collections::HashMap;
+
+    use super::super::bitcode::{Bin, pred};
+    use super::int_image_load_tests::vop1;
+    use super::{lower_with_report, natural_loop_nodes};
+    use crate::native::{
+        ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
+    };
+    use crate::{io, ir, resource, structure};
+
+    const fn s_branch(rel_dwords: i16) -> u32 {
+        0xBF80_0000 | 0x02 << 16 | (rel_dwords as u16) as u32
+    }
+
+    const fn s_cmp_eq_u32(src0: u8, src1: u8) -> u32 {
+        0xBF00_0000 | 0x06 << 16 | (src1 as u32) << 8 | src0 as u32
+    }
+
+    const fn s_cbranch_scc0(rel_dwords: i16) -> u32 {
+        0xBF80_0000 | 0x04 << 16 | (rel_dwords as u16) as u32
+    }
+
+    const fn s_mov_b32(sdst: u8, src0: u8) -> u32 {
+        0xBE80_0000 | (sdst as u32) << 16 | 0x03 << 8 | src0 as u32
+    }
+
+    const fn s_load_dwordx4(dst: u8, base: u8) -> [u32; 2] {
+        [
+            0x3D << 26 | 0x02 << 18 | (dst as u32) << 6 | (base as u32 >> 1),
+            125 << 25,
+        ]
+    }
+
+    const fn s_load_dwordx8(dst: u8, base: u8) -> [u32; 2] {
+        [
+            0x3D << 26 | 0x03 << 18 | (dst as u32) << 6 | (base as u32 >> 1),
+            125 << 25,
+        ]
+    }
+
+    const fn vop2(op: u8, vdst: u8, vsrc1: u8, src0: u16) -> u32 {
+        (op as u32) << 25 | (vdst as u32) << 17 | (vsrc1 as u32) << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    const fn vop3(op: u16, vdst: u8, src0: u16, src1: u16, src2: u16) -> [u32; 2] {
+        [
+            0x35 << 26 | (op as u32 & 0x3FF) << 16 | vdst as u32,
+            (src2 as u32 & 0x1FF) << 18 | (src1 as u32 & 0x1FF) << 9 | (src0 as u32 & 0x1FF),
+        ]
+    }
+
+    #[derive(Debug, Clone)]
+    enum DecodedInst {
+        Bin(u64, u32, u32),
+        Cmp(u8, u32, u32),
+        Phi(Vec<u32>),
+        Other,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct CondBr {
+        t: usize,
+        cond: u32,
+    }
+
+    struct DecodedDxil {
+        consts: HashMap<u32, i64>,
+        insts: HashMap<u32, DecodedInst>,
+        cond_brs: Vec<CondBr>,
+        block_calls: HashMap<usize, Vec<String>>,
+        rets: usize,
+    }
+
+    fn decode_dxil(dxil: &[u8]) -> DecodedDxil {
+        let start = dxil
+            .windows(4)
+            .position(|w| w == b"BC\xc0\xde")
+            .expect("BC magic in DXIL");
+        let bc = &dxil[start + 4..];
+        struct Bits<'a> {
+            data: &'a [u8],
+            pos: usize,
+        }
+        impl Bits<'_> {
+            fn read(&mut self, n: usize) -> u64 {
+                let mut v = 0u64;
+                for i in 0..n {
+                    let byte = self.data[self.pos / 8];
+                    let bit = (byte >> (self.pos % 8)) & 1;
+                    v |= u64::from(bit) << i;
+                    self.pos += 1;
+                }
+                v
+            }
+            fn vbr(&mut self, width: usize) -> u64 {
+                let mask = (1u64 << (width - 1)) - 1;
+                let mut v = 0u64;
+                let mut shift = 0;
+                loop {
+                    let chunk = self.read(width);
+                    v |= (chunk & mask) << shift;
+                    if chunk >> (width - 1) == 0 {
+                        return v;
+                    }
+                    shift += width - 1;
+                }
+            }
+            fn align32(&mut self) {
+                let rem = self.pos % 32;
+                if rem != 0 {
+                    self.pos += 32 - rem;
+                }
+            }
+        }
+        let unsign = |u: u64| -> i64 {
+            let mag = (u >> 1) as i64;
+            if u & 1 == 0 { mag } else { -mag }
+        };
+
+        let mut b = Bits { data: bc, pos: 0 };
+        let mut stack: Vec<(u64, usize)> = Vec::new();
+        let mut is_void_ty: Vec<bool> = Vec::new();
+        let mut func_ret_void: HashMap<usize, bool> = HashMap::new();
+        let mut next_val: u32 = 0;
+        let mut func_tys: HashMap<u32, usize> = HashMap::new();
+        let mut func_names: HashMap<u32, String> = HashMap::new();
+        let mut consts: HashMap<u32, i64> = HashMap::new();
+        let mut insts: HashMap<u32, DecodedInst> = HashMap::new();
+        let mut cond_brs: Vec<CondBr> = Vec::new();
+        let mut raw_calls: Vec<(usize, u32)> = Vec::new();
+        let mut rets = 0usize;
+
+        let mut in_func = false;
+        let mut inst_id = 0u32;
+        let mut cur_blk = 0usize;
+
+        while b.pos + 2 <= bc.len() * 8 {
+            let width = stack.last().map_or(2, |s| s.1);
+            let abbrev = b.read(width);
+            match abbrev {
+                0 => {
+                    b.align32();
+                    if let Some((popped, _)) = stack.pop() {
+                        if popped == 12 {
+                            in_func = false;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                1 => {
+                    let id = b.vbr(8);
+                    let new_width = b.vbr(4) as usize;
+                    b.align32();
+                    let _len_words = b.read(32);
+                    if id == 12 {
+                        in_func = true;
+                        inst_id = next_val;
+                        cur_blk = 0;
+                    }
+                    stack.push((id, new_width));
+                }
+                3 => {
+                    let code = b.vbr(6);
+                    let n = b.vbr(6) as usize;
+                    let mut ops = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        ops.push(b.vbr(6));
+                    }
+                    let blk = stack.last().map(|s| s.0);
+                    match blk {
+                        Some(17) => match code {
+                            1 | 19 => {}
+                            2 => is_void_ty.push(true),
+                            21 => {
+                                let ret_ty = ops[1] as usize;
+                                let tid = is_void_ty.len();
+                                is_void_ty.push(false);
+                                func_ret_void.insert(tid, is_void_ty[ret_ty]);
+                            }
+                            _ => is_void_ty.push(false),
+                        },
+                        Some(8) => match code {
+                            7 => next_val += 1,
+                            8 => {
+                                func_tys.insert(next_val, ops[0] as usize);
+                                next_val += 1;
+                            }
+                            _ => {}
+                        },
+                        Some(11) => match code {
+                            1 => {}
+                            4 => {
+                                consts.insert(next_val, unsign(ops[0]));
+                                next_val += 1;
+                            }
+                            3 | 6 | 7 => next_val += 1,
+                            _ => {}
+                        },
+                        Some(14) if code == 1 && ops.len() > 1 => {
+                            let s: String = ops[1..].iter().map(|&c| c as u8 as char).collect();
+                            func_names.insert(ops[0] as u32, s);
+                        }
+                        Some(12) if in_func => match code {
+                            1 => {}
+                            2 => {
+                                let a = inst_id - ops[0] as u32;
+                                let b = inst_id - ops[1] as u32;
+                                insts.insert(inst_id, DecodedInst::Bin(ops[2], a, b));
+                                inst_id += 1;
+                            }
+                            28 => {
+                                let a = inst_id - ops[0] as u32;
+                                let b = inst_id - ops[1] as u32;
+                                insts.insert(inst_id, DecodedInst::Cmp(ops[2] as u8, a, b));
+                                inst_id += 1;
+                            }
+                            16 => {
+                                let mut vals = Vec::new();
+                                for pair in ops[1..].chunks_exact(2) {
+                                    let val = (i64::from(inst_id) - unsign(pair[0])) as u32;
+                                    vals.push(val);
+                                }
+                                insts.insert(inst_id, DecodedInst::Phi(vals));
+                                inst_id += 1;
+                            }
+                            34 => {
+                                let fty = ops[2] as usize;
+                                let fn_val = inst_id - ops[3] as u32;
+                                raw_calls.push((cur_blk, fn_val));
+                                if !func_ret_void.get(&fty).copied().unwrap_or(false) {
+                                    inst_id += 1;
+                                }
+                            }
+                            3 | 29 | 26 | 43 | 20 | 38 | 46 => {
+                                insts.insert(inst_id, DecodedInst::Other);
+                                inst_id += 1;
+                            }
+                            10 => {
+                                rets += 1;
+                                cur_blk += 1;
+                            }
+                            11 => {
+                                if ops.len() == 3 {
+                                    cond_brs.push(CondBr {
+                                        t: ops[0] as usize,
+                                        cond: inst_id - ops[2] as u32,
+                                    });
+                                }
+                                cur_blk += 1;
+                            }
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+                _ => break,
+            }
+        }
+
+        let mut block_calls: HashMap<usize, Vec<String>> = HashMap::new();
+        for (blk, fn_val) in raw_calls {
+            if let Some(name) = func_names.get(&fn_val) {
+                block_calls.entry(blk).or_default().push(name.clone());
+            }
+        }
+        DecodedDxil {
+            consts,
+            insts,
+            cond_brs,
+            block_calls,
+            rets,
+        }
+    }
+
+    fn build_jump_latch_while_loop_program() -> NativeProgram {
+        // Entry loads image into v5 and moves v5 to v6; header checks v6 == 0,
+        // branching out to exit (forward) or falling through to latch which
+        // adds v3 (non-literal so `counted` keeps the limit) to v6 and jumps
+        // back to header.
+        let mut words = vec![s_mov_b32(5, 0x80), s_mov_b32(7, 0x80)];
+        words.extend_from_slice(&s_load_dwordx4(8, 4));
+        words.extend_from_slice(&s_load_dwordx8(16, 6));
+        for i in 0..4u8 {
+            words.push(vop1(0x001, i + 1, i as u16));
+        }
+        // image_load v5, v[1:2], s[16:23] dmask:0x1
+        words.extend_from_slice(&[
+            0x3C << 26 | 1 << 8 | 1 << 3,
+            ((16u32 >> 2) & 0x1F) << 16 | (5u32) << 8 | 1,
+        ]);
+        words.push(vop1(0x001, 6, 256 + 5));
+        let header_idx = words.len();
+        words.extend_from_slice(&vop3(0x360, 2, 256 + 6, 128, 0));
+        words.push(s_cmp_eq_u32(2, 128));
+        // Skip latch (2 words: vop2 + s_branch) if s2 != 0.
+        words.push(s_cbranch_scc0(2));
+        // Latch: v_add_nc_u32 v6, v3, v6; s_branch header
+        words.push(vop2(0x25, 6, 6, 256 + 3));
+        let branch_idx = words.len();
+        let rel = header_idx as isize - (branch_idx as isize + 1);
+        words.push(s_branch(rel as i16));
+        // Exit:
+        words.push(vop1(0x001, 0, 256 + 6));
+        words.extend_from_slice(&[
+            0x38 << 26 | 0x1C << 18,
+            0x80 << 24 | ((8u32 >> 2) & 0x1F) << 16,
+        ]);
+        words.push(0xBF81_0000); // s_endpgm
+
+        NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![
+                RootParam {
+                    root: RootType::Constants,
+                    table_offset_dwords: 0,
+                    sgprs: 4,
+                    base_register: 0,
+                    user_data: 0,
+                    slot: 0,
+                },
+                RootParam {
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    sgprs: 1,
+                    base_register: 0,
+                    user_data: 4,
+                    slot: 1,
+                },
+                RootParam {
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    sgprs: 1,
+                    base_register: 0,
+                    user_data: 6,
+                    slot: 2,
+                },
+            ],
+            used: vec![
+                UsedResource {
+                    kind: ResourceType::Uav,
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 4,
+                    user_data: 4,
+                    slot: 1,
+                },
+                UsedResource {
+                    kind: ResourceType::Srv,
+                    root: RootType::Table,
+                    table_offset_dwords: 0,
+                    lower_bound: 0,
+                    stride: 0,
+                    dwords: 8,
+                    user_data: 6,
+                    slot: 2,
+                },
+            ],
+            io: StageIo::Cs(ComputeIo {
+                rsrc2: 7 << 1,
+                threads: [1, 1, 1],
+            }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        }
+    }
+
+    fn find_counter_phi_and_4096_cmp(d: &DecodedDxil, want_pred: Option<u8>) -> (u32, u32, u8) {
+        let mut found = None;
+        for (&cmp_id, inst) in &d.insts {
+            let DecodedInst::Cmp(p, lhs, rhs) = *inst else {
+                continue;
+            };
+            if let Some(wp) = want_pred {
+                if p != wp {
+                    continue;
+                }
+            } else if p != pred::IULT && p != pred::IUGE {
+                continue;
+            }
+            if d.consts.get(&rhs) != Some(&4096) {
+                continue;
+            }
+            // Pre-latch comparison must compare `phi` directly (0..4095 -> 4096 latch
+            // runs), and that `phi` must receive 0 and `Bin(Add, phi, 1)`.
+            let Some(DecodedInst::Phi(incoming)) = d.insts.get(&lhs) else {
+                continue;
+            };
+            let has_zero = incoming.iter().any(|v| d.consts.get(v) == Some(&0));
+            let has_inc = incoming.iter().any(|v| {
+                matches!(
+                    d.insts.get(v),
+                    Some(DecodedInst::Bin(op, a, b))
+                        if *op == Bin::Add as u64 && *a == lhs && d.consts.get(b) == Some(&1)
+                )
+            });
+            if has_zero && has_inc {
+                found = Some((lhs, cmp_id, p));
+                break;
+            }
+        }
+        found.expect("expected counter phi compared directly against 4096")
+    }
+
+    #[test]
+    fn jump_latch_while_loop_gates_at_natural_exit_without_abort_ret() {
+        let native = build_jump_latch_while_loop_program();
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let order = ir::reverse_postorder(&p.blocks);
+        let mut rpo = vec![usize::MAX; p.blocks.len()];
+        for (n, &b) in order.iter().enumerate() {
+            rpo[b] = n;
+        }
+        let block: Vec<Option<usize>> = rpo
+            .iter()
+            .map(|&r| if r == usize::MAX { None } else { Some(r) })
+            .collect();
+        let hdr_ir = order
+            .iter()
+            .copied()
+            .find(|&b| p.blocks[b].preds.iter().any(|&q| rpo[b] <= rpo[q]))
+            .expect("loop header in IR");
+        let loop_nodes = natural_loop_nodes(&p, &block, &rpo, hdr_ir);
+        assert!(loop_nodes.contains(&hdr_ir));
+        assert!(loop_nodes.len() >= 2, "{loop_nodes:?}");
+
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let lowered = lower_with_report(
+            &super::Parts {
+                native: &native,
+                p: &p,
+                st: &st,
+                io: &stage_io,
+                res: &res,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                prims: Vec::new(),
+                mesh_stride: 0,
+            },
+            false,
+        )
+        .expect("lower");
+
+        let d = decode_dxil(&lowered.dxil);
+        assert_eq!(d.rets, 1, "expected single natural ret void without abort_block");
+
+        let (_phi_id, cmp_id, _pred) = find_counter_phi_and_4096_cmp(&d, None);
+        let feeds_branch = d.cond_brs.iter().any(|br| {
+            matches!(
+                d.insts.get(&br.cond),
+                Some(DecodedInst::Bin(op, a, b))
+                    if (*op == Bin::And as u64 || *op == Bin::Or as u64)
+                        && ((*b == cmp_id && !d.consts.contains_key(a))
+                            || (*a == cmp_id && !d.consts.contains_key(b)))
+            )
+        });
+        assert!(
+            feeds_branch,
+            "expected pre-latch phi < 4096 comparison to combine with original condition in CondBr"
+        );
+    }
+
+    #[test]
+    fn jump_latch_loop_report_gates_on_original_condition_and_limit() {
+        let native = build_jump_latch_while_loop_program();
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let lowered = lower_with_report(
+            &super::Parts {
+                native: &native,
+                p: &p,
+                st: &st,
+                io: &stage_io,
+                res: &res,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                prims: Vec::new(),
+                mesh_stride: 0,
+            },
+            true,
+        )
+        .expect("lower");
+
+        let d = decode_dxil(&lowered.dxil);
+        let (_phi_id, cmp_id, cmp_pred) = find_counter_phi_and_4096_cmp(&d, Some(pred::IUGE));
+        assert_eq!(cmp_pred, pred::IUGE, "expected phi >= 4096 compare for report guard");
+
+        // Locate the conditional branch whose target block emits the loop report's
+        // `rawBufferStore` (noting `createHandleFromHeap` may be hoisted to entry)
+        // and whose guard combines `phi >= 4096` with the loop continuation condition.
+        assert!(
+            d.cond_brs.iter().all(|br| br.cond != cmp_id),
+            "report guard must not branch on bare `phi >= 4096` without original condition"
+        );
+        let report_br = d
+            .cond_brs
+            .iter()
+            .find(|br| {
+                matches!(
+                    d.insts.get(&br.cond),
+                    Some(DecodedInst::Bin(op, a, b))
+                        if *op == Bin::And as u64 && (*a == cmp_id || *b == cmp_id)
+                )
+            })
+            .expect("expected conditional branch guarding loop report with `And(want_loop, phi >= 4096)`");
+        assert!(
+            d.block_calls
+                .get(&report_br.t)
+                .is_some_and(|calls| calls.iter().any(|c| c.starts_with("dx.op.rawBufferStore"))),
+            "expected report_br true target block {:?} to call dx.op.rawBufferStore: {:?}",
+            report_br.t,
+            d.block_calls.get(&report_br.t)
+        );
+        let Some(DecodedInst::Bin(_, a, b)) = d.insts.get(&report_br.cond).cloned() else {
+            unreachable!();
+        };
+        let want_loop = if b == cmp_id { a } else { b };
+        assert!(
+            !d.consts.contains_key(&want_loop),
+            "expected non-constant loop continuation condition gating report_loop"
         );
     }
 }
