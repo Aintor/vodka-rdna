@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1-pre.4 — Weapon-draw stutter fix in gunfights and an indirect mesh guard
+
+- **No more stutter when drawing a weapon in gunfights**: a burst of buffer views written at once (drawing a weapon, the start of a firefight) used to be remade one at a time under the heap pass's lock, stalling the frame. When a pass has 64 or more views to remake, helper threads (half the CPU cores, 2–6) now remake them alongside the pass's own thread. `LARP_HEAP_PASS_HELPERS=0` turns this off; a number sets the thread count. Striped view locks are now on by default (`LARP_VIEW_STRIPES=0` restores the single lock), and the change log between passes holds 32,768 entries, so a large burst no longer falls back to scanning every slot.
+- **Indirect mesh guard** (`LARP_GUARD_MESH_INDIRECT=1`, off by default): indirect mesh draws go through the GPU argument clamp first — a record over 65,535 groups runs empty, y and z are cut to 1, and the list's budget bounds the rest. For diagnosing RX 7900 XT hangs inside indirect mesh draws. Check the log for `indirect mesh guard recorded`.
+
 ## 1.4.1-pre.3 — Green intro-frame fix, XeSS FG on Auto for AMD, FSR FG pause at speed, and demand-boosted translators
 
 - **Green frame after skipped intro movies**: before a Bink movie is skipped, its first frame is now decoded into the buffer, so the game no longer draws one all-zero (green) frame. Motion-blur scaling under frame generation now uses the requested multiplier, so entering the game no longer re-applies settings.
