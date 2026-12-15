@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Bounded GPU constant buffer pool:** Start small constant copies in 256 KiB slabs and share unused slabs across command lists. Lists return slabs once their GPU work is finished and their recording is discarded, with at most 32 MiB retained in the shared pool. Adapted from [VODKA v0.7.2](https://github.com/skuza-oss/vodka/commit/60e4ffd275b137d62f52967b6cead63df72a98d3).
+
 ## 1.4.1-pre.2 — RDNA 2/3 shader & upscaler fixes, FSR FG HUD-less ring, hardware presets, Mods/Script Hooks, OG shader sync, and Diagnostic Mode
 
 - **GPU, Shader & Upscaler Fixes**:
