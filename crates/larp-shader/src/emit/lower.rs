@@ -2815,6 +2815,21 @@ pub fn host_is_amd() -> bool {
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether a wave-uniform (`alike`) `v_readfirstlane_b32` must still emit an
+/// unguarded `WaveReadLaneFirst` in DXIL instead of taking the VGPR value
+/// directly.
+///
+/// On AMD (`amdxc64.dll`), vector memory loads (`bufferLoad`, `textureLoad`)
+/// write VGPRs that LLVM AMDGPU uniformity analysis treats as divergent
+/// unless scalarized by `WaveReadLaneFirst`; eliding it turns uniform
+/// scalar branches into divergent EXEC-masked branches and causes severe
+/// VGPR / scratch spilling (e.g. `CS_ScreenProbes_ActivateRays`).
+/// `fold_uniform_wave_reads` still removes genuinely SGPR-uniform reads
+/// (constants, cbuffer loads, `groupId`).
+fn keep_uniform_first_lane_for(is_amd: bool) -> bool {
+    is_amd
+}
+
 static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Tells the translator whether the host GPU is an RX 6000 card (RDNA 2,
@@ -12203,6 +12218,11 @@ impl<'a> Lower<'a> {
                     // Every lane of the console wave holds the same there (`alike`), inside
                     // EXEC or not: the first lane's value is this lane's own. No other lane
                     // is asked, so it does not matter which lanes the host runs together.
+                    if keep_uniform_first_lane_for(host_is_amd()) {
+                        let (r, _) = self.first_lane(a, None);
+                        let r = self.helper_reads_own(a, r);
+                        return int(self, r);
+                    }
                     return int(self, a);
                 }
                 let (mine, any) = self.first_lane(a, guard);
@@ -16777,7 +16797,7 @@ pub(super) mod int_image_load_tests {
         ]
     }
 
-    const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
+    pub(super) const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
         0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
     }
 
@@ -16785,7 +16805,7 @@ pub(super) mod int_image_load_tests {
         (op as u32) << 25 | (vdst as u32) << 17 | (vsrc1 as u32) << 9 | (src0 as u32 & 0x1FF)
     }
 
-    const fn vop3(op: u16, vdst: u8, src0: u16, src1: u16, src2: u16) -> [u32; 2] {
+    pub(super) const fn vop3(op: u16, vdst: u8, src0: u16, src1: u16, src2: u16) -> [u32; 2] {
         [
             0x35 << 26 | (op as u32 & 0x3FF) << 16 | vdst as u32,
             (src2 as u32 & 0x1FF) << 18 | (src1 as u32 & 0x1FF) << 9 | (src0 as u32 & 0x1FF),
@@ -16914,7 +16934,7 @@ pub(super) mod int_image_load_tests {
         lowered.dxil
     }
 
-    fn emit_image_load_cs(body: &[u32]) -> Vec<u8> {
+    pub(super) fn emit_image_load_cs(body: &[u32]) -> Vec<u8> {
         emit_image_load_cs_with(image_load_2d(5, 1, 16, 1), body)
     }
 
@@ -17255,8 +17275,16 @@ pub(super) mod int_image_load_tests {
 
 #[cfg(test)]
 mod user_zero_tests {
-    use super::user_zero_for;
+    use super::int_image_load_tests::{dxil_names, emit_image_load_cs, vop1, vop3};
+    use super::{TEST_HOST_AMD, keep_uniform_first_lane_for, user_zero_for};
     use crate::native::HwStage;
+
+    struct ResetHostAmd;
+    impl Drop for ResetHostAmd {
+        fn drop(&mut self) {
+            TEST_HOST_AMD.set(None);
+        }
+    }
 
     #[test]
     fn only_nvidia_graphics_stages_add_the_host_zero() {
@@ -17264,5 +17292,33 @@ mod user_zero_tests {
         assert!(user_zero_for(true, HwStage::Vs));
         assert!(!user_zero_for(true, HwStage::Cs));
         assert!(!user_zero_for(false, HwStage::Ps));
+    }
+
+    #[test]
+    fn only_amd_keeps_uniform_first_lane_for_scalarization() {
+        assert!(keep_uniform_first_lane_for(true));
+        assert!(!keep_uniform_first_lane_for(false));
+
+        // End-to-end DXIL check: uniform image_load (coords from scalar s0, s1)
+        // followed by v_readfirstlane_b32 s2, v5; v_mov_b32 v0, s2.
+        // An unused v_readlane_b32 sets `console_lanes` -> `wave_size = Some(32)`
+        // so `alike` runs on this native wave32 compute shader.
+        let _guard = ResetHostAmd;
+        let mut body = vec![vop1(0x002, 2, 256 + 5), vop1(0x001, 0, 2)];
+        body.extend_from_slice(&vop3(0x360, 3, 256 + 1, 128, 0));
+
+        TEST_HOST_AMD.set(Some(true));
+        let amd_names = dxil_names(&emit_image_load_cs(&body));
+        assert!(
+            amd_names.iter().any(|n| n.starts_with("dx.op.waveReadLaneFirst")),
+            "expected AMD lowering to preserve dx.op.waveReadLaneFirst: {amd_names:?}"
+        );
+
+        TEST_HOST_AMD.set(Some(false));
+        let non_amd_names = dxil_names(&emit_image_load_cs(&body));
+        assert!(
+            !non_amd_names.iter().any(|n| n.starts_with("dx.op.waveReadLaneFirst")),
+            "expected non-AMD lowering to omit uniform dx.op.waveReadLaneFirst: {non_amd_names:?}"
+        );
     }
 }
