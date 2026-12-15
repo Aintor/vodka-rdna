@@ -2843,6 +2843,20 @@ pub fn host_is_rdna4() -> bool {
     HOST_RDNA4.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+static HOST_WINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether the layer runs under Wine (vkd3d-proton on Mesa's RADV for an
+/// AMD card) rather than on AMD's Windows driver: the programs listed for that driver's device
+/// removals are not left out of `LARP_KILLS_GO_ON` there ([`super::kills_go_on`]).
+pub fn set_host_wine(on: bool) {
+    HOST_WINE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`set_host_wine`] said the layer runs under Wine.
+pub fn host_is_wine() -> bool {
+    HOST_WINE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A switch that is on for AMD hosts and off for others unless `name` says `0` or `1`.
 fn amd_switch(name: &str) -> bool {
     match std::env::var(name).ok().as_deref().map(str::trim) {

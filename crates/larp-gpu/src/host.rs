@@ -1879,6 +1879,10 @@ fn create() -> windows::core::Result<Host> {
                 .and_then(|a| a.GetDesc1().ok())
                 .is_some_and(|d| larp_shader::emit::rdna4_device(d.DeviceId));
         larp_shader::emit::set_host_rdna4(rdna4);
+        // Under Wine (vkd3d-proton) the programs listed for AMD's Windows driver keep every
+        // lane going on past their kills (`LARP_KILLS_GO_ON`).
+        let wine = on_wine();
+        larp_shader::emit::set_host_wine(wine);
         if amd && let Some(d) = adapter.as_ref().and_then(|a| a.GetDesc1().ok()) {
             crate::pipeline::set_glass_safe_device(d.DeviceId);
         }
@@ -1886,6 +1890,7 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(
                 rdna2,
                 rdna4,
+                wine,
                 bvh_fences = larp_shader::emit::bvh_fences_enabled(),
                 heap_first_lane = larp_shader::emit::heap_first_lane_enabled(),
                 coherent_views = larp_shader::emit::coherent_views_enabled(),
