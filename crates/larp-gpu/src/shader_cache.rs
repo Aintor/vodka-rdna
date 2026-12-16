@@ -44,15 +44,37 @@ pub fn use_shader_cache(dir: PathBuf) {
             return;
         }
     }
+    if !crate::perf_flags::cache_pack() {
+        return;
+    }
     match Pack::open(&dir, "shaders") {
         Ok(pack) => {
             tracing::info!(
                 entries = pack.len(),
                 writable = pack.writable(),
-                "shader cache: cache-v06 pack opened (read-only while another process writes it)"
+                dead_mb = pack.dead_bytes() >> 20,
+                "shader cache: cache-v06 pack opened (read-only while another process writes it; LARP_CACHE_PACK=0 \
+                 keeps a file per translation)"
             );
-            let import = pack.writable() && !pack.imported();
-            if PACK.set(pack).is_ok() && import {
+            let writable = pack.writable();
+            let import = writable && !pack.imported();
+            if PACK.set(pack).is_ok() && writable {
+                // Translations are put on title threads, which never wait
+                // for a disk sync: this thread makes them durable.
+                let flusher = std::thread::Builder::new().name("larp-shader-flush".into()).spawn(|| {
+                    let Some(pack) = PACK.get() else { return };
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        if pack.flush_due() {
+                            flush();
+                        }
+                    }
+                });
+                if let Err(e) = flusher {
+                    tracing::warn!(error = %e, "shader cache: the flush thread did not start; translations are made durable at the end");
+                }
+            }
+            if import {
                 // The loose entries of earlier builds, taken in behind the
                 // run: until it is done a lookup the pack misses reads them.
                 let spawned = std::thread::Builder::new().name("larp-shader-import".into()).spawn(move || {

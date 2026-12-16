@@ -57,6 +57,15 @@ pub(crate) fn async_resident() -> bool {
     env_bool(&ON, "LARP_ASYNC_RESIDENT", "asynchronous residency of new read-only textures")
 }
 
+/// cache-v06: translated shaders and pipeline blobs kept in packfiles
+/// (`larp_pipeline::pack`; `LARP_CACHE_PACK`, default on). Off: a file per
+/// entry, as before, and the packs are left alone.
+#[inline]
+pub(crate) fn cache_pack() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_CACHE_PACK", "cache-v06 packfiles for shaders and pipeline blobs")
+}
+
 /// Refill spares in the background once a quarter of the arena is used.
 #[inline]
 pub(crate) fn upload_arena_ahead() -> bool {

@@ -441,13 +441,18 @@ static PACK: OnceLock<Option<Pack>> = OnceLock::new();
 
 fn pack() -> Option<&'static Pack> {
     PACK.get_or_init(|| {
+        if !crate::perf_flags::cache_pack() {
+            return None;
+        }
         let dir = entries()?;
         match Pack::open(dir, "blobs") {
             Ok(pack) => {
                 tracing::info!(
                     entries = pack.len(),
                     writable = pack.writable(),
-                    "pipeline blobs: cache-v06 pack opened (read-only while another process writes it)"
+                    dead_mb = pack.dead_bytes() >> 20,
+                    "pipeline blobs: cache-v06 pack opened (read-only while another process writes it; \
+                     LARP_CACHE_PACK=0 keeps a file per blob)"
                 );
                 if pack.writable() && !pack.imported() {
                     let spawned = std::thread::Builder::new().name("larp-blob-import".into()).spawn(import_loose);
@@ -1198,6 +1203,11 @@ fn send(job: Job) -> bool {
                         super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
                         if let Some(pack) = pack() {
                             write_pack(pack, &name, &blob, replace);
+                            // Made durable here, on a writer, never on the
+                            // threads that put blobs read from loose files.
+                            if pack.flush_due() {
+                                flush_pack();
+                            }
                         } else if let Some(dir) = entries() {
                             write(dir, disk_index(dir), &name, &blob, replace);
                         }
@@ -1205,6 +1215,10 @@ fn send(job: Job) -> bool {
                     },
                     || {
                         save_created();
+                        // (also what title threads put from loose files)
+                        if pack().is_some_and(Pack::flush_due) {
+                            flush_pack();
+                        }
                         say("a save of the list");
                     },
                 );
@@ -1328,8 +1342,6 @@ pub(crate) fn save_soon() {
     if now < LAST.load(Relaxed) + 20_000 {
         return;
     }
-    // Blobs put since the last flush, made durable at most 20 s on.
-    flush_pack();
     let written = COUNTS.written.load(Relaxed);
     if !super::created::waiting() && WRITTEN.load(Relaxed) == written {
         return;

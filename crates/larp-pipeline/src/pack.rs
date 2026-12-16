@@ -46,11 +46,10 @@ const INDEX_MAGIC: [u8; 16] = *b"larp cache-v06\0\x01";
 const INDEX_RECORD: usize = 32 + 8 + 4 + 4 + 8;
 const REMOVED: u32 = 1;
 
-/// Index records kept back for the next [`Pack::flush`] before a put makes
-/// one itself, and the longest they wait: a flush is two writes to the disk
-/// itself (0.2 s on one SSD), and a writer flushing every 64 of a first
-/// start's pipelines left the compiling workers waiting for its queue. A
-/// process killed loses at most these, made again by the next run.
+/// When a flush is due ([`Pack::flush_due`]): records waiting, and the longest
+/// one waits. A flush is two writes to the disk itself (0.2 s on one SSD),
+/// so it is a background thread's, never a put's. A process killed loses
+/// at most these, made again by the next run.
 const FLUSH_RECORDS: usize = 1024;
 const FLUSH_AFTER: Duration = Duration::from_secs(2);
 /// An import's: a flush per 64 of 75,919 small blobs took 240 s.
@@ -59,14 +58,24 @@ const IMPORT_FLUSH_RECORDS: usize = 4096;
 /// A payload this long or longer is refused (its length is a u32).
 const MOST: usize = u32::MAX as usize;
 
+/// What a put takes: held for the append alone, never over a disk sync.
 struct Writer {
     data: File,
-    index: File,
     /// Where the next data record goes.
     end: u64,
     /// Index records whose data is written but not yet durable.
     pending: Vec<[u8; INDEX_RECORD]>,
     last_flush: Instant,
+}
+
+/// What a flush takes: held over the syncs, which no put waits for.
+struct Flusher {
+    /// The data file again (a second handle), to make it durable.
+    data: File,
+    index: File,
+    /// The index's length after the last whole flush: an append cut short
+    /// is cut back to it.
+    index_len: u64,
 }
 
 /// A pack of entries (see the module).
@@ -79,6 +88,10 @@ pub struct Pack {
     entries: RwLock<HashMap<Key, (u64, u32)>>,
     /// `None`: opened read-only (another process holds the lock).
     writer: Option<Mutex<Writer>>,
+    flusher: Option<Mutex<Flusher>>,
+    /// Bytes of the data file no live entry holds (replaced, removed), as
+    /// of the open.
+    dead_at_open: u64,
     /// Held for the pack's life: the exclusive lock.
     _lock: Option<File>,
     damaged: AtomicU64,
@@ -118,7 +131,8 @@ impl Pack {
                 data_end = data_end.max(r.offset + DATA_HEADER as u64 + u64::from(r.len));
             }
         }
-        let writer = if writable {
+        let live: u64 = entries.values().map(|&(_, len)| DATA_HEADER as u64 + u64::from(len)).sum();
+        let (writer, flusher) = if writable {
             let mut index = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path("index"))?;
             if valid_len < INDEX_MAGIC.len() {
                 index.set_len(0)?;
@@ -126,7 +140,7 @@ impl Pack {
             } else {
                 index.set_len(valid_len as u64)?;
             }
-            index.seek(SeekFrom::End(0))?;
+            let index_len = index.seek(SeekFrom::End(0))?;
             let mut data = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path("data"))?;
             // Bytes past the last indexed record were never made durable
             // with an index record naming them: cut them off.
@@ -134,9 +148,13 @@ impl Pack {
                 data.set_len(data_end)?;
             }
             data.seek(SeekFrom::Start(data_end))?;
-            Some(Mutex::new(Writer { data, index, end: data_end, pending: Vec::new(), last_flush: Instant::now() }))
+            let data_sync = data.try_clone()?;
+            (
+                Some(Mutex::new(Writer { data, end: data_end, pending: Vec::new(), last_flush: Instant::now() })),
+                Some(Mutex::new(Flusher { data: data_sync, index, index_len })),
+            )
         } else {
-            None
+            (None, None)
         };
         let reader = match File::open(path("data")) {
             Ok(f) => Some(f),
@@ -150,6 +168,8 @@ impl Pack {
             reader,
             entries: RwLock::new(entries),
             writer,
+            flusher,
+            dead_at_open: data_end.saturating_sub(live),
             _lock: lock,
             damaged: AtomicU64::new(0),
             imported: AtomicBool::new(imported),
@@ -194,15 +214,13 @@ impl Pack {
         Found::Entry(record)
     }
 
-    /// Keeps `value` under `key` (replacing an earlier entry). `Ok(false)`
-    /// when the pack is read-only or the value too long: nothing is kept.
+    /// Keeps `value` under `key` (replacing an earlier entry): appended to
+    /// the data file, readable at once, indexed on disk at the next
+    /// [`flush`](Self::flush). Never waits for a disk sync, so a title
+    /// thread may call it; a thread of the caller's own flushes
+    /// ([`flush_due`](Self::flush_due)). `Ok(false)` when the pack is
+    /// read-only or the value too long: nothing is kept.
     pub fn put(&self, key: &Key, value: &[u8]) -> io::Result<bool> {
-        self.put_flushing(key, value, FLUSH_RECORDS)
-    }
-
-    /// [`put`](Self::put), flushing once `flush_at` index records wait (an
-    /// import flushes rarely: each flush is two writes to the disk itself).
-    fn put_flushing(&self, key: &Key, value: &[u8], flush_at: usize) -> io::Result<bool> {
         let Some(writer) = &self.writer else { return Ok(false) };
         if value.len() >= MOST {
             return Ok(false);
@@ -225,10 +243,27 @@ impl Pack {
         w.end += record.len() as u64;
         w.pending.push(index_record(key, offset, len, 0));
         self.entries.write().unwrap_or_else(|e| e.into_inner()).insert(*key, (offset, len));
-        if w.pending.len() >= flush_at || (flush_at == FLUSH_RECORDS && w.last_flush.elapsed() >= FLUSH_AFTER) {
-            flush_locked(&mut w)?;
-        }
         Ok(true)
+    }
+
+    /// Whether a [`flush`](Self::flush) is due: [`FLUSH_RECORDS`] put since
+    /// the last, or any put [`FLUSH_AFTER`] ago.
+    pub fn flush_due(&self) -> bool {
+        self.writer.as_ref().is_some_and(|writer| {
+            let w = writer.lock().unwrap_or_else(|e| e.into_inner());
+            w.pending.len() >= FLUSH_RECORDS || (!w.pending.is_empty() && w.last_flush.elapsed() >= FLUSH_AFTER)
+        })
+    }
+
+    /// Index records waiting for the next flush.
+    fn pending(&self) -> usize {
+        self.writer.as_ref().map_or(0, |w| w.lock().unwrap_or_else(|e| e.into_inner()).pending.len())
+    }
+
+    /// Bytes of the data file no live entry held at the open (replaced or
+    /// removed entries: the pack does not shrink).
+    pub fn dead_bytes(&self) -> u64 {
+        self.dead_at_open
     }
 
     /// Takes `key` out (a damaged entry, one the host refused).
@@ -241,10 +276,43 @@ impl Pack {
         Ok(())
     }
 
-    /// Makes what was put durable, then indexes it.
+    /// Makes what was put durable, then indexes it. Puts go on meanwhile:
+    /// the syncs hold the flush's lock, not the puts'. On a failure the
+    /// records wait for the next flush, and an index append cut short is cut
+    /// back.
     pub fn flush(&self) -> io::Result<()> {
-        let Some(writer) = &self.writer else { return Ok(()) };
-        flush_locked(&mut writer.lock().unwrap_or_else(|e| e.into_inner()))
+        let (Some(writer), Some(flusher)) = (&self.writer, &self.flusher) else { return Ok(()) };
+        let mut f = flusher.lock().unwrap_or_else(|e| e.into_inner());
+        // The records taken here name data appended before they were: the
+        // sync below covers it.
+        let pending = {
+            let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
+            w.last_flush = Instant::now();
+            std::mem::take(&mut w.pending)
+        };
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let records = pending.concat();
+        let done = (|| {
+            // The data first: an index record must never name bytes not on disk.
+            f.data.sync_data()?;
+            f.index.write_all(&records)?;
+            f.index.sync_data()
+        })();
+        match done {
+            Ok(()) => {
+                f.index_len += records.len() as u64;
+                Ok(())
+            }
+            Err(e) => {
+                let back = f.index_len;
+                let _ = f.index.set_len(back).and_then(|()| f.index.seek(SeekFrom::Start(back)).map(drop));
+                let mut w = writer.lock().unwrap_or_else(|e| e.into_inner());
+                w.pending.splice(0..0, pending);
+                Err(e)
+            }
+        }
     }
 
     /// Whether the loose entries of the store this pack replaced were taken
@@ -287,7 +355,11 @@ impl Pack {
             if prefix.len() != 2 {
                 continue;
             }
-            let Ok(files) = std::fs::read_dir(folder.path()) else { continue };
+            let Ok(files) = std::fs::read_dir(folder.path()) else {
+                // Not marked done: the next run looks again.
+                report.folders_unread += 1;
+                continue;
+            };
             for file in files.flatten() {
                 let Ok(kind) = file.file_type() else { continue };
                 if !kind.is_file() || kind.is_symlink() {
@@ -299,16 +371,21 @@ impl Pack {
                     continue;
                 }
                 match std::fs::read(file.path()).ok().and_then(&payload) {
-                    Some(value) if self.put_flushing(&key, &value, IMPORT_FLUSH_RECORDS)? => {
+                    Some(value) if self.put(&key, &value)? => {
                         report.taken += 1;
                         report.bytes += value.len() as u64;
+                        if self.pending() >= IMPORT_FLUSH_RECORDS {
+                            self.flush()?;
+                        }
                     }
                     _ => report.left_out += 1,
                 }
             }
         }
         self.flush()?;
-        self.mark_imported()?;
+        if report.folders_unread == 0 {
+            self.mark_imported()?;
+        }
         Ok(report)
     }
 
@@ -328,21 +405,9 @@ pub struct Imported {
     pub present: u64,
     /// Unreadable, or refused by `payload`.
     pub left_out: u64,
-}
-
-fn flush_locked(w: &mut Writer) -> io::Result<()> {
-    if w.pending.is_empty() {
-        w.last_flush = Instant::now();
-        return Ok(());
-    }
-    // The data first: an index record must never name bytes not on disk.
-    w.data.sync_data()?;
-    let records = w.pending.concat();
-    w.index.write_all(&records)?;
-    w.index.sync_data()?;
-    w.pending.clear();
-    w.last_flush = Instant::now();
-    Ok(())
+    /// Folders that could not be listed: the import is not marked done, and
+    /// the loose files are still read as they are asked for.
+    pub folders_unread: u64,
 }
 
 struct IndexRecord {
@@ -623,6 +688,61 @@ mod tests {
         }
         println!("read back: all {} in {:.1} s ({} MB)", keys.len(), began.elapsed().as_secs_f64(), bytes >> 20);
         assert_eq!(keys.len() as u64, r.taken);
+    }
+
+    #[test]
+    fn a_flush_is_due_after_enough_puts_and_a_put_never_flushes() {
+        let d = Dir::new("due");
+        let p = Pack::open(&d.0, "t").unwrap();
+        assert!(!p.flush_due(), "nothing put");
+        let index = d.0.join("t.index");
+        let empty = std::fs::metadata(&index).unwrap().len();
+        for n in 0..FLUSH_RECORDS {
+            let mut k = key(0);
+            k[1..9].copy_from_slice(&(n as u64).to_le_bytes());
+            p.put(&k, b"v").unwrap();
+        }
+        assert_eq!(std::fs::metadata(&index).unwrap().len(), empty, "puts index nothing on disk themselves");
+        assert!(p.flush_due());
+        p.flush().unwrap();
+        assert!(!p.flush_due());
+        assert_eq!(
+            std::fs::metadata(&index).unwrap().len(),
+            empty + (FLUSH_RECORDS * INDEX_RECORD) as u64
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_reader_sees_what_was_indexed_at_its_open_while_the_writer_goes_on() {
+        let d = Dir::new("reader");
+        let writer = Pack::open(&d.0, "t").unwrap();
+        writer.put(&key(1), b"before").unwrap();
+        writer.flush().unwrap();
+        let reader = Pack::open(&d.0, "t").unwrap();
+        assert!(!reader.writable());
+        writer.put(&key(2), b"after").unwrap();
+        writer.flush().unwrap();
+        assert_eq!(reader.get(&key(1)), Found::Entry(b"before".to_vec()));
+        assert_eq!(reader.get(&key(2)), Found::Absent, "indexed after the reader opened");
+        assert_eq!(writer.get(&key(2)), Found::Entry(b"after".to_vec()));
+        drop(reader);
+        let reader = Pack::open(&d.0, "t").unwrap();
+        assert_eq!(reader.get(&key(2)), Found::Entry(b"after".to_vec()));
+    }
+
+    #[test]
+    fn replaced_records_are_counted_as_dead_bytes() {
+        let d = Dir::new("dead");
+        {
+            let p = Pack::open(&d.0, "t").unwrap();
+            p.put(&key(1), &[0u8; 1000]).unwrap();
+            p.put(&key(1), &[1u8; 10]).unwrap();
+            p.flush().unwrap();
+            assert_eq!(p.dead_bytes(), 0, "as of the open");
+        }
+        let p = Pack::open(&d.0, "t").unwrap();
+        assert_eq!(p.dead_bytes(), (DATA_HEADER + 1000) as u64);
     }
 
     #[test]
