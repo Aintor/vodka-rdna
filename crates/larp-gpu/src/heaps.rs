@@ -511,13 +511,24 @@ fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
 /// removal, so a racing allocation either gets the heap and clears its age
 /// or searches for another one.
 pub(crate) fn trim_idle_card_spare() {
+    // A texture waited for the driver's paging (`crate::cardmem`
+    // `take_urgent_trim`): every empty card heap goes now, not after 1 s.
+    // (taken only with figures: without them the request waits for a sweep
+    // that has some)
     let Some(f) = crate::cardmem::figures() else { return };
-    let over_budget = f.used > f.budget;
+    let urgent = crate::cardmem::take_urgent_trim();
+    let over_budget = urgent || f.used > f.budget;
     if !over_budget && (!crate::cardmem::tight_budget() || f.used < f.target()) {
         return;
     }
     let now = crate::host::now_ms();
-    let idle_ms = if over_budget { OVER_BUDGET_IDLE_MS } else { SPARE_IDLE_MS };
+    let idle_ms = if urgent {
+        0
+    } else if over_budget {
+        OVER_BUDGET_IDLE_MS
+    } else {
+        SPARE_IDLE_MS
+    };
     let mut released: Vec<(Kind, Heap)> = Vec::new();
     {
         let mut pools = pools();
