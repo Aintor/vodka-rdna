@@ -15,7 +15,8 @@ GitUrl, git authenticates with the token instead. Releases need an API token of 
 the write:repository scope, in GTAHUB_TOKEN. Releases come from GitHub through the gh CLI, which
 must be signed in, or have GH_TOKEN set.
 
-.github/workflows/mirror-gtahub.yml runs this for every published or edited release.
+.github/workflows/mirror-gtahub.yml runs this for every push (git only) and every published or
+edited release.
 .PARAMETER Tag
 Only copy the releases of these tags. Default: every published release.
 .PARAMETER GitUrl
