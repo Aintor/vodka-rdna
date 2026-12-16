@@ -1348,7 +1348,7 @@ mod output_tests {
     fn output_dump() {
         let (at, old, new) = super::output(7680, 4320);
         assert_eq!((at, old.len(), new.len()), (0x224352b, 61, 61));
-        std::fs::write("/tmp/out_patch.bin", &new).unwrap();
+        std::fs::write(std::env::temp_dir().join("out_patch.bin"), &new).unwrap();
     }
 
     #[test]

@@ -1337,7 +1337,8 @@ mod tests {
         let own = vodka.join(TITLE).join("saves").join("old");
         fs::create_dir_all(&own).unwrap();
 
-        let found = find_saves(&vodka, Some(&larp));
+        // find_saves also looks in this machine's own AppData: keep only the one made here.
+        let found: Vec<_> = find_saves(&vodka, Some(&larp)).into_iter().filter(|s| s.data_dir == larp).collect();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].slots, 1);
 
