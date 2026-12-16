@@ -1,31 +1,8 @@
 # Changelog
 
-## 1.4.1 — RT hang fixes, 8–10 GB VRAM paging, weapon-draw stutter fix, FSR/XeSS frame generation, hardware presets, Mods/Script Hooks and Diagnostic Mode
+## Unreleased
 
-The release build of 1.4.1-pre.4: the same code, with the launcher at version 1.4.1. It brings together everything in 1.4.1-pre.1 to 1.4.1-pre.4 below:
-
-- **Ray tracing**: no more random RT page-fault hangs (`0x887A0006`) or first-frame AMD RT build hangs; warm-start Frame 0 `STATUS_NO_MEMORY` crashes are guarded by a low-4 GiB address reservation (pre.1).
-- **8–10 GB cards**: texture streaming can shed more VRAM when over the OS budget, and slab and idle heaps are trimmed sooner, so over-budget slideshows and multi-second hitches recover (pre.1).
-- **RDNA 2/3 shader and upscaler fixes**, FSR frame generation HUD-less 4-frame ring, FSR/XeSS improvements, hardware-gated graphics presets, Mods & Script Hooks manager, automatic shader sync, Diagnostic Mode with crash minidumps (pre.2).
-- **No green frame after skipped intro movies**, Auto picks XeSS frame generation on AMD, FSR frame generation pauses at speed, and demand-boosted list translators (pre.3).
-- **No stutter when drawing a weapon in gunfights**, striped view locks on by default, and an optional indirect mesh guard for RX 7900 XT hangs (pre.4).
-
-## 1.4.1-pre.4 — Weapon-draw stutter fix in gunfights and an indirect mesh guard
-
-- **No more stutter when drawing a weapon in gunfights**: a burst of buffer views written at once (drawing a weapon, the start of a firefight) used to be remade one at a time under the heap pass's lock, stalling the frame. When a pass has 64 or more views to remake, helper threads (half the CPU cores, 2–6) now remake them alongside the pass's own thread. `LARP_HEAP_PASS_HELPERS=0` turns this off; a number sets the thread count. Striped view locks are now on by default (`LARP_VIEW_STRIPES=0` restores the single lock), and the change log between passes holds 32,768 entries, so a large burst no longer falls back to scanning every slot.
-- **Indirect mesh guard** (`LARP_GUARD_MESH_INDIRECT=1`, off by default): indirect mesh draws go through the GPU argument clamp first — a record over 65,535 groups runs empty, y and z are cut to 1, and the list's budget bounds the rest. For diagnosing RX 7900 XT hangs inside indirect mesh draws. Check the log for `indirect mesh guard recorded`.
-
-## 1.4.1-pre.3 — Green intro-frame fix, XeSS FG on Auto for AMD, FSR FG pause at speed, and demand-boosted translators
-
-- **Green frame after skipped intro movies**: before a Bink movie is skipped, its first frame is now decoded into the buffer, so the game no longer draws one all-zero (green) frame. Motion-blur scaling under frame generation now uses the requested multiplier, so entering the game no longer re-applies settings.
-- **Frame generation while driving**:
-  - **Auto picks XeSS on AMD**: with Frame generator on Auto, Intel XeSS frame generation is chosen when Streamline's files are absent and `libxess_fg.dll` + `libxell.dll` are in `xess\`. AMD hardware presets and One-Click Best Settings now use Auto. FSR 3.1 frame generation smears a driven vehicle's shadow and rear bumper into a trail; XeSS's does not.
-  - **FSR pauses at speed** (`LARP_FG_PAUSE_SPEED=N`, default 10 ≈ 36 km/h; `0` turns it off): above that camera speed FSR frame generation shows only the game's own frames, and resumes once the speed stays under 70% of it for 30 frames.
-  - **`LARP_FSR_FG_DEBUG=1`** draws FSR's debug view (motion vectors, optical flow, disocclusion) in place of generated frames.
-- **Fewer hitches while the game waits on list translation**:
-  - **Demand translator priority** (`LARP_THIN_PRIORITY=demand`, the new default): translator threads run at normal priority and are raised only while a game thread waits on them. `LARP_THIN_PRIORITY=above` restores the old always-above-normal behaviour; `LARP_THIN_BOOST=highest` raises one level higher.
-  - **Decompression yields to translators** (`LARP_DSTORAGE_YIELD_MS=N`, off by default, 20 at most).
-- **Sparse residency check** (`LARP_SPARSE_CHECK`, on by default): before each submit, logs a `sparse check:` error if a ray-tracing buffer block in use is not mapped, to diagnose RX 9070 XT hangs. Diagnostic only.
+- **Bounded GPU constant buffer pool:** Start small constant copies in 256 KiB slabs and share unused slabs across command lists. Lists return slabs once their GPU work is finished and their recording is discarded, with at most 32 MiB retained in the shared pool. Adapted from [VODKA v0.7.2](https://github.com/skuza-oss/vodka/commit/60e4ffd275b137d62f52967b6cead63df72a98d3).
 
 ## 1.4.1-pre.2 — RDNA 2/3 shader & upscaler fixes, FSR FG HUD-less ring, hardware presets, Mods/Script Hooks, OG shader sync, and Diagnostic Mode
 

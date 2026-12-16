@@ -2096,10 +2096,8 @@ pub(crate) struct HostList {
     /// Device-local scratch buffer for clamped indirect arguments (`indirect`),
     /// grown to the largest indirect execution recorded on the list.
     indirect_args: Mutex<Option<(ID3D12Resource, u64)>>,
-    /// A device-local buffer constant buffer views of the list read, filled by copies on the card ([`HostList::card_constants`]):
-    /// the buffer, the bytes used, and whether it is in the constant buffer
-    /// state (it decays to the common state when a submission has run).
-    card_constants: Mutex<Option<(ID3D12Resource, u64, bool)>>,
+    /// Device-local slabs for copies read by the list's constant buffer views.
+    card_constants: Mutex<CardConstants>,
     /// What those copies read: the host copy (its pointer) and the title
     /// addresses (from, to), for the order between the host queues
     /// ([`Touch`]).
@@ -3025,6 +3023,59 @@ impl<T> Spare<T> {
 
 /// Scratch chunks no list holds.
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
+
+const CARD_CONSTANT_FIRST: u64 = 256 << 10;
+const CARD_CONSTANT_LIMIT: u64 = 1 << 20;
+const CARD_CONSTANT_SPARE_MOST: u64 = 32 << 20;
+static CARD_CONSTANT_SPARE: Mutex<Spare<ID3D12Resource>> = Mutex::new(Spare::new());
+
+#[derive(Default)]
+struct CardConstants {
+    slabs: Vec<(ID3D12Resource, u64)>,
+    /// Aligned bytes reserved across this recording, including earlier slabs.
+    used: u64,
+    /// Next offset in the current slab.
+    end: u64,
+}
+
+impl CardConstants {
+    fn reserve(&mut self, host: &Host, room: u64) -> Option<(&ID3D12Resource, u64)> {
+        // Keep the existing per-list limit and its caller's fallback.
+        if room > CARD_CONSTANT_LIMIT - self.used {
+            return None;
+        }
+        if self.slabs.last().is_none_or(|&(_, size)| self.end + room > size) {
+            let size = if self.slabs.is_empty() && room <= CARD_CONSTANT_FIRST {
+                CARD_CONSTANT_FIRST
+            } else {
+                CARD_CONSTANT_LIMIT
+            };
+            let spare = CARD_CONSTANT_SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(size);
+            let buffer = match spare {
+                Some(buffer) => buffer,
+                None => {
+                    let buffer = host.uav_buffer(Pool::Bind, size)?;
+                    name(&buffer, || "list constants on the card".into());
+                    buffer
+                }
+            };
+            self.slabs.push((buffer, size));
+            self.end = 0;
+        }
+        let at = self.end;
+        self.end += room;
+        self.used += room;
+        self.slabs.last().map(|(buffer, _)| (buffer, at))
+    }
+
+    fn recycle(self) {
+        for (buffer, size) in self.slabs {
+            let excess = CARD_CONSTANT_SPARE.lock().unwrap_or_else(|e| e.into_inner())
+                .give(buffer, size, CARD_CONSTANT_SPARE_MOST);
+            drop(excess);
+        }
+    }
+}
 
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
@@ -11355,6 +11406,7 @@ impl Host {
 impl Drop for HostList {
     fn drop(&mut self) {
         self.finish_pending_close();
+        std::mem::take(self.card_constants.get_mut().unwrap_or_else(|e| e.into_inner())).recycle();
     }
 }
 
@@ -11649,12 +11701,11 @@ impl HostList {
         self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
-        if dirty & DIRTY_CARD_CONSTANTS != 0
-            && let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
-        {
-            // Every submission of the list has run: the buffer is free, and
-            // in the common state again.
-            (c.1, c.2) = (0, false);
+        if dirty & DIRTY_CARD_CONSTANTS != 0 {
+            // Every submission has run. The slabs are back in COMMON and
+            // can be used by another list, even on a different queue.
+            let constants = std::mem::take(&mut *self.card_constants.lock().unwrap_or_else(|e| e.into_inner()));
+            constants.recycle();
         }
         if dirty & DIRTY_NOTES != 0 {
             self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -12374,27 +12425,15 @@ impl HostList {
         address: u64,
         len: u64,
     ) -> Option<(ID3D12Resource, u64)> {
-        const SIZE: u64 = 1 << 20;
         let host = host()?;
         let offset = shadow.offset_in(address)?;
-        if len == 0 || shadow.left(address) < len {
+        if len == 0 || len > CARD_CONSTANT_LIMIT || shadow.left(address) < len {
             return None;
         }
         let room = len.next_multiple_of(256);
         self.mark_dirty(DIRTY_CARD_CONSTANTS | DIRTY_CARD_READS);
         let mut c = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
-        if c.is_none() {
-            let buffer = host.uav_buffer(Pool::Bind, SIZE)?;
-            name(&buffer, || "list constants on the card".into());
-            *c = Some((buffer, 0, false));
-        }
-        let (buffer, used, readable) = c.as_mut()?;
-        let buffer: &ID3D12Resource = buffer;
-        if *used + room > SIZE {
-            return None;
-        }
-        let at = *used;
-        *used += room;
+        let (buffer, at) = c.reserve(host, room)?;
         // Read as a constant buffer (a root view) and through a raw view (a
         // table's constants): every read state a shader's buffer takes on this
         // command list type (Issue #206: omit PIXEL_SHADER_RESOURCE on COMPUTE).
@@ -12410,7 +12449,8 @@ impl HostList {
         // SAFETY: an open list; both buffers are live and the ranges inside
         // them (checked above).
         unsafe {
-            if *readable {
+            // The first copy into a slab promotes it from COMMON.
+            if at != 0 {
                 self.list.ResourceBarrier(&[transition(buffer, constants, D3D12_RESOURCE_STATE_COPY_DEST)]);
             }
             // What shaders of this list wrote to the copy before, first.
@@ -12420,7 +12460,6 @@ impl HostList {
             }]);
             self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
             self.list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, constants)]);
-            *readable = true;
             self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
                 std::ptr::from_ref(shadow) as usize,
                 address as usize,
