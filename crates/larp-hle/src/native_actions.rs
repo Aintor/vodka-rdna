@@ -2,7 +2,7 @@
 //!
 //! Keeps our proven pad-emulation layer (`gameinput::mnk`), 1:1 `look_pull` mouse
 //! aiming (`mouselook`), Darner map/menu mouse, `VehicleAutoCenter`, and full
-//! Xbox/PS5 controller coexistence completely intact, while hooking GTA VI's
+//! Xbox/PS5 controller coexistence completely intact, while hooking the game's
 //! per-frame input update (`0x142232ff0`) for two targeted purposes:
 //!
 //! 1. **Instant (0 ms) read-only active-context minigame detection:** inspects
@@ -255,7 +255,7 @@ const CREATED_TARGETS: [(u32, usize, &str); 2] = [
     (HASH_PREV_WEAPON, SLOT_WHEEL_PREV_FOOT, "INPUT_PREV_WEAPON"),
 ];
 
-/// Rockstar Jenkins one-at-a-time hash (ASCII-lowercased).
+/// Jenkins one-at-a-time hash (ASCII-lowercased).
 pub const fn joaat(name: &str) -> u32 {
     let bytes = name.as_bytes();
     let mut h: u32 = 0;
@@ -464,7 +464,7 @@ fn engine_state() -> std::sync::MutexGuard<'static, EngineState> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// True while GTA VI has any tracked lockpick / hotwire / fishing / rotate
+/// True while the game has any tracked lockpick / hotwire / fishing / rotate
 /// right-stick minigame mapping actively running (`+0x41 == 1`).
 pub(crate) fn minigame_right_stick_active() -> bool {
     MINIGAME_RIGHT_STICK_ACTIVE.load(Ordering::Acquire)
@@ -598,7 +598,7 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
     });
 }
 
-/// Subscribes GTA VI's control system to KBM device index `0` once a pad (`1..0x20`)
+/// Subscribes the game's control system to KBM device index `0` once a pad (`1..0x20`)
 /// is present in one of the 8 subscription slots.
 unsafe fn subscribe_keyboard(base: usize) {
     let slots: [u8; 8] = std::array::from_fn(|n| unsafe {
@@ -1468,7 +1468,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn joaat_matches_known_gtavi_controls() {
+    fn joaat_matches_known_controls() {
         assert_eq!(joaat("INPUT_NEXT_WEAPON"), HASH_NEXT_WEAPON);
         assert_eq!(joaat("INPUT_PREV_WEAPON"), HASH_PREV_WEAPON);
         assert_eq!(joaat("INPUT_JUMP"), HASH_JUMP);

@@ -474,7 +474,7 @@ fn check_hags(facts: &Facts) -> Option<Check> {
 
 /// Files of the game dump whose absence the title asserts on.
 const GAME_FILES: &[(&str, &str)] = &[
-    ("appdata0.rpf", "appdata0.rpf next to game_scarlett_master.exe"),
+    ("appdata0.rpf", "appdata0.rpf next to the game executable"),
     (r"data\ttdb\graphics\ttdb_graphics.ttpf", r"data\ttdb\graphics\ttdb_graphics.ttpf"),
 ];
 
@@ -1202,7 +1202,7 @@ pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
         candidates.push((local.join("larp").join("data"), "LarpCity (AppData)".into()));
         for entry in fs::read_dir(&local).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if !(name.contains("larp") || name.contains("americas") || name.contains("gta")) {
+            if !(name.contains("larp") || name.contains("americas")) {
                 continue;
             }
             for sub in fs::read_dir(entry.path()).into_iter().flatten().flatten() {

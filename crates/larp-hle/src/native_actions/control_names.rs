@@ -1,8 +1,8 @@
 //! Candidate `INPUT_*` control names used to label hashes in the control-table
 //! dump ([`super::dump`]).
 //!
-//! The list is GTA V's `eControlType` names plus RDR2-era / GTA VI names we
-//! already know from this build. Names that do not exist in GTA VI simply never
+//! The list is the engine's known `eControlType` names plus newer names we
+//! already know from this build. Names that do not exist in the game simply never
 //! match; any hash left unnamed is printed as hex. Extra names can be supplied at
 //! runtime via `control_names.txt` (one name per line) next to the dump.
 

@@ -2206,7 +2206,7 @@ pub struct WeatherGlobals {
 /// of each becomes a `jmp rel8` with the same displacement.
 ///
 /// From Darner's vi_patch (crates/darner-loader/src/vi_patch.rs, GPL-3.0, TrustNo1,
-/// git.gtahub.st/trustno1/Darner, release v2026.12.04.01), one of ZiZc3's VI-Patch effects
+/// Darner by TrustNo1, release v2026.12.04.01), one of ZiZc3's VI-Patch effects
 /// for the PS5 build (github.com/ZiZc3/VI-Patch), by way of VIda, per Darner's notes.
 #[derive(Debug, Clone, Copy)]
 pub struct AimVignette {

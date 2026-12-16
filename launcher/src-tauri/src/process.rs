@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
-    config::{self, Config, GAME_EXE},
+    config::{self, Config},
     settings::{self, DEFAULT, SETTINGS, Values},
 };
 
@@ -646,7 +646,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
 
     child
         .arg("run")
-        .arg(paths.game_dir.join(GAME_EXE))
+        .arg(config::title_exe(&paths.game_dir).with_context(|| {
+            format!("No executable named by {} in the game folder", config::MANIFEST)
+        })?)
         .arg("--execute")
         .args(["--console", &launch.console]);
     for (flag, value) in [
@@ -1449,7 +1451,7 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
             if lower.contains("+0x3e42541") {
                 "Game Assertion (0x80000003): Missing data\\ttdb\\graphics\\ttdb_graphics.ttpf in your game folder. Re-verify your game dump.".into()
             } else if lower.contains("+0x2237178") || lower.contains("+0x2237320") {
-                "Game Assertion (0x80000003): Missing or corrupted appdata0.rpf. Ensure game_scarlett_master.exe is in the same folder as your .rpf files.".into()
+                "Game Assertion (0x80000003): Missing or corrupted appdata0.rpf. Ensure the game executable is in the same folder as your .rpf files.".into()
             } else if lower.contains("+0x2219650") {
                 "Game Assertion (0x80000003): Series S does not support Native/DLAA upscaler mode. Set Upscaler Mode to Quality or Performance.".into()
             } else if lower.contains("+0x1ce6e13") || lower.contains("+0x29defb1") {
@@ -1462,7 +1464,7 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
         }
         0xE06D_7363 => diagnose_cpp_exception(kind, crash_tail),
         78 => {
-            "Unsupported GPU (exit 78): Your GPU does not support DirectX 12 Hardware Ray Tracing (DXR), which GTA VI requires (RTX 20-series / RX 6000-series or newer).".into()
+            "Unsupported GPU (exit 78): Your GPU does not support DirectX 12 Hardware Ray Tracing (DXR), which the game requires (RTX 20-series / RX 6000-series or newer).".into()
         }
         _ => format!("{} ended with exit code {raw} ({hex:#010x})", kind.label()),
     }
@@ -1608,7 +1610,7 @@ mod tests {
         let runtime = game.join("bin").join("dlss-int8");
         fs::create_dir_all(&runtime).unwrap();
         fs::write(runtime.join("dlssg_sm86.dll"), b"marker").unwrap();
-        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        config::write_test_title(&game, b"exe");
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
@@ -1736,7 +1738,7 @@ mod tests {
         let runtime = game.join("bin").join("dlss-int8");
         fs::create_dir_all(&runtime).unwrap();
         fs::write(runtime.join("dlssg_sm86.dll"), b"marker").unwrap();
-        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        config::write_test_title(&game, b"exe");
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
@@ -1877,7 +1879,7 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         let exe = root.join("vodka.exe");
         fs::write(&exe, b"").unwrap();
-        fs::write(game.join(GAME_EXE), b"").unwrap();
+        config::write_test_title(&game, b"");
 
         let mut config = Config::initial(dir.path());
         config.paths.game_dir = game;
@@ -1910,7 +1912,7 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         let exe = root.join("vodka.exe");
         fs::write(&exe, b"").unwrap();
-        fs::write(game.join(GAME_EXE), b"").unwrap();
+        config::write_test_title(&game, b"");
 
         let mut config = Config::initial(dir.path());
         config.paths.game_dir = game;

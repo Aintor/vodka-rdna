@@ -950,7 +950,7 @@ function ingestLogMetrics(line: LogLine): void {
 function getPageTitleHtml(): string {
   if (tab === 'Setup') return esc(t('PC Setup'))
   if (tab !== 'Play') return esc(t(tab))
-  if (process?.active && process.kind === 'play') return 'Playing <b>GTA VI</b>'
+  if (process?.active && process.kind === 'play') return 'Game running'
   if (process?.active && process.kind === 'shaders') return esc(t('Prepare Shaders'))
   if (!ready) return 'Set up <b>VODKA</b>'
   return esc(t('Ready to play'))
@@ -1375,7 +1375,7 @@ function renderFirstRunSetup(): string {
           <div class="step-copy">
             <strong>Choose your game folder</strong>
             <small class="${pathStates.gameDir.state === 'error' ? 'bad' : ''}">${esc(
-              step1Done ? config.paths.gameDir : pathStates.gameDir.state === 'error' ? pathStates.gameDir.detail : 'Folder containing game_scarlett_master.exe',
+              step1Done ? config.paths.gameDir : pathStates.gameDir.state === 'error' ? pathStates.gameDir.detail : 'Game folder (with MicrosoftGame.config)',
             )}</small>
           </div>
           <button type="button" class="btn ${step1Done ? 'sm' : 'primary sm'}" data-pick="gameDir">
@@ -2416,11 +2416,11 @@ function renderKeybindsTab(): string {
     <div class="callout">
       <div class="callout-body">
         <span class="callout-icon">${icons.info}</span>
-        <span class="callout-text"><strong>${esc(t('Control Preset:'))}</strong> ${esc(t("Defaults to GTA V (Classic) bindings (Shift sprints, Space jumps, Ctrl crouches, R reloads, V/M camera & map). Set GTA VI's in-game controller scheme (Pause → Settings → Controls) to Classic, or switch to GTA VI Standard below."))}</span>
+        <span class="callout-text"><strong>${esc(t('Control Preset:'))}</strong> ${esc(t("Defaults to Classic bindings (Shift sprints, Space jumps, Ctrl crouches, R reloads, V/M camera & map). Set the game's in-game controller scheme (Pause → Settings → Controls) to Classic, or switch to Standard below."))}</span>
       </div>
       <div class="callout-actions" style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-        <button type="button" class="btn sm ${isClassicPreset ? 'primary' : ''}" data-kb-preset="classic">${esc(t('GTA V Default (Classic)'))}</button>
-        <button type="button" class="btn sm ${isStandardPreset ? 'primary' : ''}" data-kb-preset="standard">${esc(t('GTA VI Standard'))}</button>
+        <button type="button" class="btn sm ${isClassicPreset ? 'primary' : ''}" data-kb-preset="classic">${esc(t('Classic'))}</button>
+        <button type="button" class="btn sm ${isStandardPreset ? 'primary' : ''}" data-kb-preset="standard">${esc(t('Standard'))}</button>
       </div>
     </div>
 
@@ -2519,7 +2519,7 @@ function renderKeybindsTab(): string {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-label-row"><span class="setting-label">${esc(t('Native PC Actions'))}</span></div>
-            <p class="setting-desc">${esc(t("Hooks GTA VI's native control system for H headlights, G quick-throw, X shoulder swap, Ctrl dive, RMB drive-by aim, and 0 ms minigame detection."))}</p>
+            <p class="setting-desc">${esc(t("Hooks the game's native control system for H headlights, G quick-throw, X shoulder swap, Ctrl dive, RMB drive-by aim, and 0 ms minigame detection."))}</p>
           </div>
           <div class="setting-control-cell">
             <label class="switch">
@@ -2558,7 +2558,7 @@ function renderKeybindsTab(): string {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-label-row"><span class="setting-label">${esc(t('Vehicle Camera Auto-Center'))}</span></div>
-            <p class="setting-desc">${esc(t('Auto holds the camera free for 1.5s after mouse motion (GTA V PC feel). F8 cycles live in-game.'))}</p>
+            <p class="setting-desc">${esc(t('Auto holds the camera free for 1.5s after mouse motion (PC-style feel). F8 cycles live in-game.'))}</p>
           </div>
           <div class="setting-control-cell">
             <div class="segmented" role="radiogroup" aria-label="${esc(t('Vehicle Camera Auto-Center'))}">${autoCenterOptions
@@ -4764,7 +4764,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
 }
 
 /* ============================================================================
- * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
+ * Auto-Updater (GitHub Releases)
  * ============================================================================ */
 
 function drawUpdateUi(): void {
@@ -4981,7 +4981,7 @@ function wireEvents(): void {
           bindingsState.keys['Sprint'] = []
           bindingsState.sprintMode = 'hold'
           drawSettingsTabContent()
-          void persistBindings('Applied Default (GTA VI Standard) preset')
+          void persistBindings('Applied Default (Standard) preset')
         } else if (preset === 'classic') {
           bindingsState.keys['A'] = ['Shift', 'Enter']
           bindingsState.keys['B'] = ['R', 'Backspace']

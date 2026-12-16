@@ -1,4 +1,4 @@
-//! Read-only control-table dump for mapping GTA VI's native `INPUT_*` actions.
+//! Read-only control-table dump for mapping the game's native `INPUT_*` actions.
 //!
 //! Enabled with `LARP_DUMP_CONTROLS=1`. Once the control system is populated, the
 //! table is dumped automatically after ~5 s, and again on every F11 press while
