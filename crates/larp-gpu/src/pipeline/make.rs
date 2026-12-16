@@ -1,7 +1,7 @@
 //! Host pipelines are made by workers, from the start on: every pipeline
 //! the list of an earlier run names ([`listed`], `super::created`) and
-//! every one the title creates is queued at once, and the title is kept at
-//! its menu until the queue is empty ([`holding_input`]), with the count
+//! every one the title creates is queued at once. Startup workers continue
+//! until the queue drains ([`startup_active`]), with the count
 //! across the top of the picture ([`progress`]). Translating a shader and
 //! the host driver's compile take from milliseconds to seconds each, and
 //! the title draws with any of its 84,000 pipelines with no word before:
@@ -1396,7 +1396,8 @@ fn listed() {
 /// Whether [`listed`] has queued all it had.
 static LISTED_QUEUED: AtomicBool = AtomicBool::new(false);
 
-/// Whether startup compilation is active ([`startup_active`]).
+/// Initial compilation stays in burst mode through the first uninterrupted
+/// empty interval, including when the player has already pressed Start.
 static HOLD: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn startup_active() -> bool {
