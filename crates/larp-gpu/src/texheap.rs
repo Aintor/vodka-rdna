@@ -424,6 +424,25 @@ mod tests {
     }
 
     #[test]
+    fn automatic_streaming_block_stays_eligible_when_headroom_disappears() {
+        // Select once at allocator startup. Later the same card exceeds its
+        // target with 308 MiB stranded across 1824 MiB of pooled heaps.
+        let budget = 10939 << 20;
+        let startup = crate::cardmem::Figures { budget, system: budget, used: 2 << 30 };
+        let block = select_block_size(None, Some(startup));
+        assert_eq!(block, 128 << 20);
+        let (heaps, taken) = (1824 << 20, 1516 << 20);
+        assert!(heaps - taken < 3 * block);
+        assert!(compaction_wanted(heaps, taken, block, true));
+        assert!(!compaction_wanted(heaps, taken, block, false));
+        for small in [32_u64 << 20, 64 << 20] {
+            let boundary = heaps - 3 * small;
+            assert!(compaction_wanted(heaps, boundary, small, true));
+            assert!(!compaction_wanted(heaps, boundary + 1, small, true));
+        }
+    }
+
+    #[test]
     fn large_streaming_blocks_can_compact_under_pressure_before_three_blocks_are_free() {
         let heaps = 1664 << 20;
         let taken = 1292 << 20;
