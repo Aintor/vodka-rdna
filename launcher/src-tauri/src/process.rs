@@ -826,7 +826,7 @@ impl Runner {
         let mut first = prepare_command(&config, &root, kind)?;
         let safe_marker = base.join(SAFE_START_MARKER);
         let recompile_marker = base.join(UPDATE_RECOMPILE_MARKER);
-        let safe_start = kind == Kind::Play && safe_marker.is_file();
+        let safe_start = kind == Kind::Play && take_safe_start(&safe_marker);
         if safe_start {
             apply_safe_start(&mut first);
         }
@@ -917,7 +917,7 @@ impl Runner {
                 output.note(format!("Custom env: {pairs}"));
             }
             if safe_start {
-                output.note("Safe start: the last Play ended with a GPU device reset, so this start runs once with frame generation and Anti-Lag off. Your settings are unchanged: the next start after a clean exit uses them again.");
+                output.note("Safe start: the last Play ended with a GPU device reset, so this start runs with frame generation and Anti-Lag off. Your settings are unchanged: the next start uses them again.");
             }
             let result = runner.run(first, &config, &root, &recompile_marker, &mut output);
             let mut safe_next = false;
@@ -926,15 +926,12 @@ impl Runner {
                     if kind == Kind::Shaders && report.exit.success() && recompile_marker.is_file() {
                         let _ = fs::remove_file(&recompile_marker);
                     }
-                    if kind == Kind::Play {
-                        if report.exit.success() {
-                            if safe_start {
-                                let _ = fs::remove_file(&safe_marker);
-                                output.note("Safe start: clean exit; the next start uses your settings again");
-                            }
-                        } else if report.panic.is_none() && device_lost(report.exit.code()) {
-                            safe_next = fs::write(&safe_marker, b"gpu device reset\n").is_ok();
-                        }
+                    if kind == Kind::Play
+                        && !report.exit.success()
+                        && report.panic.is_none()
+                        && device_lost(report.exit.code())
+                    {
+                        safe_next = fs::write(&safe_marker, b"gpu device reset\n").is_ok();
                     }
                 }
             }
@@ -1272,9 +1269,23 @@ fn first_start_prepare(root: &Path, cache_dir: &Path) -> bool {
 }
 
 /// In the launcher's logs folder after a Play that ended with a GPU device
-/// reset, so the next Play is a safe start ([`apply_safe_start`]). Removed by
-/// the next clean exit; the saved settings are never changed.
+/// reset, so the next Play is a safe start ([`apply_safe_start`]). That Play
+/// takes it ([`take_safe_start`]), however it ends; the saved settings are
+/// never changed.
 const SAFE_START_MARKER: &str = "logs/safe-next-start";
+
+/// Whether this Play is a safe start: the marker is there. It is removed as
+/// it is read, so the safe start is one start only. It used to be removed
+/// only by a Play that exited cleanly, and a safe start stopped from the
+/// launcher, or ended by anything other than a device reset, kept it: frame
+/// generation then stayed off on every later start, at half the shown FPS.
+fn take_safe_start(marker: &Path) -> bool {
+    if !marker.is_file() {
+        return false;
+    }
+    let _ = fs::remove_file(marker);
+    true
+}
 
 /// Written after the launcher pulls an update (or detects a version change on
 /// startup), so the next Play forces `prepare-shaders --pipelines` to finish
@@ -1553,6 +1564,18 @@ mod tests {
             assert!(!device_lost(Some(code as i32)), "{code:#x}");
         }
         assert!(!device_lost(None));
+    }
+
+    #[test]
+    fn a_safe_start_is_one_start_however_it_ends() {
+        let temp = tempfile::tempdir().unwrap();
+        let marker = temp.path().join(SAFE_START_MARKER);
+        assert!(!take_safe_start(&marker), "no marker, no safe start");
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(&marker, b"gpu device reset\n").unwrap();
+        assert!(take_safe_start(&marker));
+        assert!(!marker.exists(), "taken as it is read, before the run ends");
+        assert!(!take_safe_start(&marker), "the start after it uses the settings again");
     }
 
     #[test]
