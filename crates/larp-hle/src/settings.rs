@@ -1282,6 +1282,24 @@ mod tests {
     }
 
     #[test]
+    fn saved_fps_choices_and_environment_use_the_same_rate() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        let mut opt = Opt { def, wanted: None, running: None, queued: None, title: Some(30.0), env: None };
+        assert_eq!(def.choices.len(), 9);
+        for fps in (20..=60).step_by(5) {
+            opt.running = parse(def, &fps.to_string()).unwrap();
+            assert_eq!(opt.written(), Some(f64::from(fps)));
+        }
+        opt.running = parse(def, "45").unwrap();
+        opt.env = Some(("40".into(), 40.0));
+        assert_eq!(opt.written(), Some(40.0));
+        opt.env = None;
+        assert_eq!(opt.written(), Some(45.0));
+        opt.running = parse(def, "default").unwrap();
+        assert_eq!(opt.written(), None);
+    }
+
+    #[test]
     fn upscaler_reset_can_be_deferred_without_disabling_live_frame_generation() {
         assert_eq!(upscaler_when(true, false), When::Reset);
         assert!(matches!(upscaler_when(true, true), When::Start(_)));
