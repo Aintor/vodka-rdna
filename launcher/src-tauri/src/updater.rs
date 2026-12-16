@@ -17,24 +17,19 @@ use zip::ZipArchive;
 use crate::{config::Config, process};
 
 // vodka-rdna: updates come from this fork's own releases only, never from
-// skuza-oss/vodka or its mirror, whose builds do not run on AMD cards.
+// skuza-oss/vodka, whose builds do not run on AMD cards.
 pub const REPO: &str = "VGLALALA/vodka-rdna";
 
-/// Where releases are published. GitHub is asked first; the mirror on
-/// git.gtahub.st (Forgejo, same release JSON shape) is used when GitHub
-/// cannot be reached or its download fails.
+/// Where releases are published: this fork's GitHub releases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum Source {
     GitHub,
-    Mirror,
 }
 
 impl Source {
     fn name(self) -> &'static str {
         match self {
             Source::GitHub => "GitHub",
-            Source::Mirror => "git.gtahub.st",
         }
     }
 
@@ -42,14 +37,12 @@ impl Source {
         match self {
             // The newest release, pre-releases included (`/releases/latest` skips those).
             Source::GitHub => format!("https://api.github.com/repos/{REPO}/releases?per_page=1"),
-            Source::Mirror => "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases/latest".to_owned(),
         }
     }
 
     fn latest_page(self) -> String {
         match self {
             Source::GitHub => format!("https://github.com/{REPO}/releases"),
-            Source::Mirror => "https://git.gtahub.st/skuza/vodka/releases/latest".to_owned(),
         }
     }
 }
@@ -72,7 +65,7 @@ pub struct UpdateInfo {
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
     pub checksums_url: Option<String>,
-    /// Which release host this came from ("GitHub" or "git.gtahub.st").
+    /// Which release host this came from ("GitHub").
     pub source: String,
 }
 
@@ -289,8 +282,6 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
             .into_iter()
             .next()
             .context("vodka-rdna has no release yet")?,
-        Source::Mirror => serde_json::from_str(&body)
-            .with_context(|| format!("Parsing the {name} release metadata"))?,
     };
     let latest_version = release
         .tag_name
@@ -479,7 +470,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
+            "vodka.exe" | "vodka-znver5.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
             | "README.zh-CN.md" | "CHANGELOG.md" | "play.ps1",
             None,
         ) => Some(clean),
@@ -563,6 +554,20 @@ fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Fails, naming the program, when `path` exists, the update `touches` it, and it
+/// cannot be opened for writing: on Windows a running program's file cannot be.
+fn ensure_replaceable(path: &Path, touches: bool) -> Result<()> {
+    if !touches || !path.is_file() {
+        return Ok(());
+    }
+    fs::OpenOptions::new().write(true).open(path).map(drop).with_context(|| {
+        format!(
+            "{} is in use — close the game before updating (nothing was changed)",
+            path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+        )
+    })
+}
+
 /// Extract validated payload entries from `archive_file` into `install_dir`.
 /// Returns any new `vodka-launcher.exe` bytes separately so the caller can perform
 /// self-replacement only after every non-launcher file (including `vodka.exe`) succeeds.
@@ -611,9 +616,19 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
         "Downloaded release archive contained no VODKA files"
     );
 
-    // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
-    // before touching shader-replace/ or the launcher executable.
-    entries.sort_by_key(|(rel, _)| if rel == Path::new("vodka.exe") { 0 } else { 1 });
+    // Replace the game programs first, after checking that every one this update replaces
+    // or removes is free: a running game (either build) stops the update before any file
+    // is written, not halfway with a new vodka.exe beside an old launcher.
+    entries.sort_by_key(|(rel, _)| {
+        if rel == Path::new("vodka.exe") || rel == Path::new(crate::cpu::ZEN5) { 0 } else { 1 }
+    });
+    let shipped_zen5 = entries.iter().any(|(rel, _)| rel == Path::new(crate::cpu::ZEN5));
+    let remove_zen5 = installed_vodka_exe && !shipped_zen5;
+    for name in ["vodka.exe", crate::cpu::ZEN5] {
+        let touched = entries.iter().any(|(rel, _)| rel == Path::new(name))
+            || (remove_zen5 && name == crate::cpu::ZEN5);
+        ensure_replaceable(&install_dir.join(name), touched)?;
+    }
 
     // Track shipped shader-replace/ files so retired .dxil/.views files left over from
     // older releases are pruned once the new release is written.
@@ -626,6 +641,14 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
         }
         let dest = install_dir.join(&rel);
         write_atomic_file(&dest, &bytes)?;
+    }
+    // A release with vodka.exe but no Zen 5 build: the old one must not stay
+    // beside the new vodka.exe (the launcher also checks their build IDs match).
+    if remove_zen5 {
+        let stale = install_dir.join(crate::cpu::ZEN5);
+        if stale.is_file() {
+            fs::remove_file(&stale).with_context(|| format!("Removing old {}", stale.display()))?;
+        }
     }
     if !new_shader_files.is_empty() {
         let shader_dir = install_dir.join("shader-replace");
@@ -822,6 +845,82 @@ mod tests {
         assert!(!dir.path().parent().unwrap().join("escape.txt").exists());
     }
 
+    /// A release ZIP at `path` holding `files` (name, bytes).
+    fn release_zip(path: &Path, files: &[(&str, &[u8])]) {
+        let mut zw = zip::ZipWriter::new(File::create(path).unwrap());
+        for (name, bytes) in files {
+            zw.start_file(*name, SimpleFileOptions::default()).unwrap();
+            zw.write_all(bytes).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    #[test]
+    fn the_zen5_build_is_installed_with_vodka_exe_and_removed_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let zen5 = dir.path().join(crate::cpu::ZEN5);
+        let zip_path = dir.path().join("release.zip");
+
+        release_zip(&zip_path, &[("vodka.exe", b"NEW-CORE"), (crate::cpu::ZEN5, b"NEW-ZEN5")]);
+        apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
+        assert_eq!(fs::read(&zen5).unwrap(), b"NEW-ZEN5");
+
+        // A later release without it: the old Zen 5 build must not outlive it.
+        release_zip(&zip_path, &[("vodka.exe", b"NEWER-CORE")]);
+        apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
+        assert!(!zen5.exists());
+        assert_eq!(fs::read(dir.path().join("vodka.exe")).unwrap(), b"NEWER-CORE");
+
+        // A release without vodka.exe (launcher only) leaves the game programs alone.
+        fs::write(&zen5, b"KEPT").unwrap();
+        release_zip(&zip_path, &[("vodka-launcher.exe", b"L")]);
+        apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
+        assert_eq!(fs::read(&zen5).unwrap(), b"KEPT");
+    }
+
+    /// A running game (here: a file held open with no sharing, as Windows holds a
+    /// running program's image) stops the update before anything is written.
+    #[cfg(windows)]
+    #[test]
+    fn an_update_stops_before_writing_while_either_game_program_is_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let core = dir.path().join("vodka.exe");
+        let zen5 = dir.path().join(crate::cpu::ZEN5);
+        fs::write(&core, b"OLD-CORE").unwrap();
+        fs::write(&zen5, b"OLD-ZEN5").unwrap();
+        let zip_path = dir.path().join("release.zip");
+        let hold = |path: &Path| fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+
+        // The Zen 5 build running, a release with both: vodka.exe must stay as it was.
+        release_zip(&zip_path, &[("vodka.exe", b"NEW-CORE"), (crate::cpu::ZEN5, b"NEW-ZEN5"), ("README.md", b"NEW")]);
+        let running = hold(&zen5);
+        let error = apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap_err();
+        assert!(format!("{error:#}").contains(crate::cpu::ZEN5), "{error:#}");
+        drop(running);
+        assert_eq!(fs::read(&core).unwrap(), b"OLD-CORE");
+        assert!(!dir.path().join("README.md").exists());
+
+        // The Zen 5 build running, a release without it (so it would be removed).
+        release_zip(&zip_path, &[("vodka.exe", b"NEW-CORE"), ("README.md", b"NEW")]);
+        let running = hold(&zen5);
+        assert!(apply_archive(File::open(&zip_path).unwrap(), dir.path()).is_err());
+        drop(running);
+        assert_eq!(fs::read(&core).unwrap(), b"OLD-CORE");
+        assert!(!dir.path().join("README.md").exists());
+
+        // vodka.exe running.
+        let running = hold(&core);
+        assert!(apply_archive(File::open(&zip_path).unwrap(), dir.path()).is_err());
+        drop(running);
+        assert!(zen5.exists() && !dir.path().join("README.md").exists());
+
+        // Nothing running: the update goes through.
+        apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
+        assert_eq!(fs::read(&core).unwrap(), b"NEW-CORE");
+        assert!(!zen5.exists());
+    }
+
     #[test]
     fn allowed_github_hosts_rejects_untrusted_urls() {
         assert!(allowed_update_url(
@@ -831,19 +930,8 @@ mod tests {
             "https://objects.githubusercontent.com/abc/vodka-win64.zip"
         ));
         assert!(!allowed_update_url("http://github.com/skuza-oss/vodka"));
-        assert!(!allowed_update_url("https://git.gtahub.st/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"));
-        assert!(!allowed_update_url("https://git.gtahub.st.evil.example/x.zip"));
+        assert!(!allowed_update_url("https://mirror.example/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"));
+        assert!(!allowed_update_url("https://github.com.evil.example/x.zip"));
         assert!(!allowed_update_url("https://evil.example.com/vodka-win64.zip"));
-    }
-
-    /// Network: `cargo test -- --ignored mirror_release_is_usable`.
-    #[test]
-    #[ignore]
-    fn mirror_release_is_usable() {
-        let info = check_source(Source::Mirror).expect("mirror answers");
-        assert_eq!(info.source, "git.gtahub.st");
-        assert!(info.asset_url.as_deref().is_some_and(allowed_update_url));
-        assert!(info.checksums_url.as_deref().is_some_and(allowed_update_url));
-        println!("mirror latest v{} {:?}", info.latest_version, info.asset_url);
     }
 }

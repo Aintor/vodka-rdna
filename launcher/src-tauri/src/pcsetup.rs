@@ -446,7 +446,8 @@ fn check_gpu_preference(facts: &Facts, exe: &Path) -> Option<Check> {
     if facts.adapters < 2 || !exe.is_file() {
         return None;
     }
-    let title = "GPU used by vodka.exe";
+    let zen5 = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(crate::cpu::ZEN5));
+    let title = if zen5 { "GPU used by vodka-znver5.exe" } else { "GPU used by vodka.exe" };
     Some(if gpu_pref_value(exe).is_some_and(|v| v.contains("GpuPreference=2")) {
         Check::new("gpupref", title, Status::Ok, "Set to High performance.")
     } else {
@@ -474,7 +475,7 @@ fn check_hags(facts: &Facts) -> Option<Check> {
 
 /// Files of the game dump whose absence the title asserts on.
 const GAME_FILES: &[(&str, &str)] = &[
-    ("appdata0.rpf", "appdata0.rpf next to game_scarlett_master.exe"),
+    ("appdata0.rpf", "appdata0.rpf next to the game executable"),
     (r"data\ttdb\graphics\ttdb_graphics.ttpf", r"data\ttdb\graphics\ttdb_graphics.ttpf"),
 ];
 
@@ -510,7 +511,7 @@ pub fn resolve_shader_replace_dir(config: &Config, root: &Path) -> Option<PathBu
     dir.is_dir().then_some(dir)
 }
 
-/// Audits `dir` for foreign shader-pack files (e.g. Victory/ReVictory or LarpCity packs
+/// Audits `dir` for foreign shader-pack files (e.g. Victory or LarpCity packs
 /// mixed into VODKA's `shader-replace/`).
 pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
     let mut audit = ShaderPackAudit::default();
@@ -575,7 +576,7 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
         let n = audit.foreign_files.len();
         let detail = if audit.has_victory_marker {
             format!(
-                "Found {n} foreign file(s) in shader-replace (Victory / ReVictory shader pack detected via .shader-pack-version). Foreign shader packs use a different layout and cause missing pipelines / a black 3D world."
+                "Found {n} foreign file(s) in shader-replace (Victory shader pack detected via .shader-pack-version). Foreign shader packs use a different layout and cause missing pipelines / a black 3D world."
             )
         } else if audit.foreign_dxil > 0 {
             format!(
@@ -1059,7 +1060,8 @@ fn check_cache_drive(cache_dir: &Path) -> Check {
 pub fn run_checks(config: &Config, root: &Path, base: &Path, console: &str, texture: &str) -> Vec<Check> {
     let facts = facts();
     let procs = processes();
-    let exe = &config.paths.larp_exe;
+    // (the program Play starts: the Zen 5 build when this CPU runs it)
+    let exe = &crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
     checks.extend(check_preset(&facts, console, texture));
@@ -1079,7 +1081,7 @@ pub fn run_checks(config: &Config, root: &Path, base: &Path, console: &str, text
 
 /// Applies the system fix of check `id` (the preset is the frontend's).
 pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<String> {
-    let exe = &config.paths.larp_exe;
+    let exe = &crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
     match id {
         "pagefile" => {
             let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
@@ -1102,13 +1104,27 @@ pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<Stri
             }
         }
         "gpupref" => {
-            let status = command("reg.exe")
-                .args(["add", GPU_PREFS_KEY, "/v", &exe.to_string_lossy(), "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"])
-                .status()?;
-            if !status.success() {
-                bail!("Windows refused the GPU preference.");
+            // Both builds, so turning the Zen 5 build off or on keeps the preference.
+            let zen5 = config.paths.larp_exe.with_file_name(crate::cpu::ZEN5);
+            let mut programs = vec![config.paths.larp_exe.clone()];
+            if zen5.is_file() {
+                programs.push(zen5);
             }
-            Ok("vodka.exe now runs on the High performance GPU.".into())
+            let both = programs.len() > 1;
+            for program in programs {
+                let status = command("reg.exe")
+                    .args(["add", GPU_PREFS_KEY, "/v", &program.to_string_lossy(), "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"])
+                    .status()?;
+                if !status.success() {
+                    bail!("Windows refused the GPU preference.");
+                }
+            }
+            Ok(if both {
+                "vodka.exe and vodka-znver5.exe now run on the High performance GPU."
+            } else {
+                "vodka.exe now runs on the High performance GPU."
+            }
+            .into())
         }
         "defender" => {
             let targets = defender_target_paths(&config.paths.cache_dir, facts().vendor == 0x1002);
@@ -1202,7 +1218,7 @@ pub fn find_saves(current: &Path, extra: Option<&Path>) -> Vec<SaveSource> {
         candidates.push((local.join("larp").join("data"), "LarpCity (AppData)".into()));
         for entry in fs::read_dir(&local).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if !(name.contains("larp") || name.contains("americas") || name.contains("gta")) {
+            if !(name.contains("larp") || name.contains("americas")) {
                 continue;
             }
             for sub in fs::read_dir(entry.path()).into_iter().flatten().flatten() {
@@ -1337,7 +1353,8 @@ mod tests {
         let own = vodka.join(TITLE).join("saves").join("old");
         fs::create_dir_all(&own).unwrap();
 
-        let found = find_saves(&vodka, Some(&larp));
+        // find_saves also looks in this machine's own AppData: keep only the one made here.
+        let found: Vec<_> = find_saves(&vodka, Some(&larp)).into_iter().filter(|s| s.data_dir == larp).collect();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].slots, 1);
 

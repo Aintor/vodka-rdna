@@ -157,6 +157,16 @@ fn asked() -> u32 {
     })
 }
 
+/// `LARP_XESS_FG_FORCE=1`: a test, the multiplier asked for is asked of Intel's swap chain even past the most its
+/// library says the card has (2x off Intel Arc).
+fn force_asked() -> bool {
+    static FORCE: OnceLock<bool> = OnceLock::new();
+    *FORCE.get_or_init(|| {
+        std::env::var("LARP_XESS_FG_FORCE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
 /// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
 pub(crate) fn on() -> bool {
     asked() > 0
@@ -192,22 +202,37 @@ pub(crate) fn capped() -> Option<(u32, u32)> {
 }
 
 fn resolve_xess_dir() -> Result<std::path::PathBuf, String> {
-    if let Ok(p) = std::env::var("LARP_XESS_PATH") {
-        let trimmed = p.trim();
-        if !trimmed.is_empty() {
-            return Ok(std::path::PathBuf::from(trimmed));
-        }
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(parent) = exe.parent()
+    let exe = std::env::current_exe().ok();
+    resolve_xess_dir_from(std::env::var("LARP_XESS_PATH").ok().as_deref(), exe.as_deref().and_then(std::path::Path::parent))
+}
+
+/// Both of Intel's libraries are in `dir`.
+fn has_xess_files(dir: &std::path::Path) -> bool {
+    dir.join("libxess_fg.dll").is_file() && dir.join("libxell.dll").is_file()
+}
+
+/// The XeSS folder: the one `env` (`LARP_XESS_PATH`) names, taken as given,
+/// else `xess\` or the program's own folder when the libraries are there.
+fn resolve_xess_dir_from(env: Option<&str>, exe_dir: Option<&std::path::Path>) -> Result<std::path::PathBuf, String> {
+    if let Some(trimmed) = env.map(str::trim)
+        && !trimmed.is_empty()
     {
+        return Ok(std::path::PathBuf::from(trimmed));
+    }
+    if let Some(parent) = exe_dir {
         for candidate in [parent.join("xess"), parent.to_path_buf()] {
-            if candidate.join("libxess_fg.dll").is_file() && candidate.join("libxell.dll").is_file() {
+            if has_xess_files(&candidate) {
                 return Ok(candidate);
             }
         }
     }
     Err("LARP_XESS_PATH unset (and libxess_fg.dll/libxell.dll not found beside exe or in xess\\)".to_owned())
+}
+
+/// The folder resolves and both libraries are in it. A set `LARP_XESS_PATH`
+/// alone proves nothing: the launcher always sets it.
+fn files_present_from(env: Option<&str>, exe_dir: Option<&std::path::Path>) -> bool {
+    resolve_xess_dir_from(env, exe_dir).is_ok_and(|dir| has_xess_files(&dir))
 }
 
 fn load() -> Result<Api, String> {
@@ -433,7 +458,7 @@ pub(crate) fn swap_chain(
     let mut props = Properties::default();
     // SAFETY: a made context and room for the answer.
     unsafe { (api.properties)(fg, &mut props) };
-    let interpolated = (asked() - 1).min(props.max_supported_interpolations.max(1));
+    let mut interpolated = (asked() - 1).min(props.max_supported_interpolations.max(1));
     let most = props.max_supported_interpolations.saturating_add(1);
     let actual = interpolated.saturating_add(1);
     if asked() > most {
@@ -449,8 +474,36 @@ pub(crate) fn swap_chain(
     } else {
         CAPPED_TO.store(0, Relaxed);
     }
-    // SAFETY: as above.
-    unsafe { (api.set_interpolated)(fg, interpolated) };
+    // `LARP_XESS_FG_FORCE=1` (a test): past the most Intel's library says the card has, ask its swap chain for the
+    // multiplier asked anyway; where it refuses, the most it offers, as without the switch.
+    let wanted = asked() - 1;
+    let forced = force_asked() && wanted > interpolated && {
+        // SAFETY: as above.
+        let code = unsafe { (api.set_interpolated)(fg, wanted) };
+        if code == SUCCESS {
+            tracing::warn!(
+                multiplier = wanted + 1,
+                most = props.max_supported_interpolations.saturating_add(1),
+                "XeSS frame generation: past the card's most by LARP_XESS_FG_FORCE (a test; unsupported by Intel off \
+                 Arc cards: if the picture or pacing breaks, take the switch away)"
+            );
+            interpolated = wanted;
+            CAPPED_TO.store(0, Relaxed);
+            true
+        } else {
+            tracing::warn!(
+                code,
+                multiplier = wanted + 1,
+                "XeSS frame generation: Intel's library refused the multiplier LARP_XESS_FG_FORCE asked for; the most \
+                 it offers is taken"
+            );
+            false
+        }
+    };
+    if !forced {
+        // SAFETY: as above.
+        unsafe { (api.set_interpolated)(fg, interpolated) };
+    }
     // SAFETY: the SDK hands out an IDXGISwapChain4 with a reference for us.
     let swap_chain: IDXGISwapChain3 = match unsafe { IDXGISwapChain4::from_raw(chain) }.cast() {
         Ok(sc) => sc,
@@ -643,5 +696,55 @@ pub(crate) fn after_present() {
             tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
         }
         SHOWN_EACH.store(status.frames_presented, Relaxed);
+    }
+}
+/// Intel's frame generation and latency libraries are found
+/// (both DLLs in the folder `LARP_XESS_PATH` names, or in `xess\` or beside
+/// the program); checked without loading them.
+pub(crate) fn files_present() -> bool {
+    let exe = std::env::current_exe().ok();
+    files_present_from(std::env::var("LARP_XESS_PATH").ok().as_deref(), exe.as_deref().and_then(std::path::Path::parent))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::files_present_from;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("larp-xefg-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    #[test]
+    fn set_path_without_files_is_not_present() {
+        let dir = scratch("empty");
+        assert!(!files_present_from(Some(dir.to_str().unwrap()), None));
+        // One of the two is still not enough.
+        std::fs::write(dir.join("libxess_fg.dll"), b"").unwrap();
+        assert!(!files_present_from(Some(dir.to_str().unwrap()), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn both_files_are_present() {
+        let dir = scratch("both");
+        std::fs::write(dir.join("libxess_fg.dll"), b"").unwrap();
+        std::fs::write(dir.join("libxell.dll"), b"").unwrap();
+        assert!(files_present_from(Some(dir.to_str().unwrap()), None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_xess_folder_beside_program() {
+        let exe_dir = scratch("default");
+        assert!(!files_present_from(None, Some(&exe_dir)));
+        let xess = exe_dir.join("xess");
+        std::fs::create_dir_all(&xess).unwrap();
+        std::fs::write(xess.join("libxess_fg.dll"), b"").unwrap();
+        std::fs::write(xess.join("libxell.dll"), b"").unwrap();
+        assert!(files_present_from(None, Some(&exe_dir)));
+        let _ = std::fs::remove_dir_all(&exe_dir);
     }
 }

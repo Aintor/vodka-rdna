@@ -39,7 +39,7 @@ export interface LaunchOptions {
   cardBudget: number | null
   keptMipsMb: number | null
   ultimateEdition: boolean
-  viceCityPack: boolean
+  addOnPack: boolean
   dlssPreset: string
   dlssInt8: string
   rt: string
@@ -65,6 +65,7 @@ export interface LaunchOptions {
   useMfgUnlocker: boolean
   mfgUnlocker: string
   diagnosticMode: boolean
+  cpuOptimized: boolean
   graphicsPreset: string
   graphicsOverride: boolean
   customEnv: Values

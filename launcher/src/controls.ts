@@ -15,7 +15,7 @@ export const pathFields: PathFieldMeta[] = [
     key: 'gameDir',
     label: 'Game Folder',
     shortLabel: 'Game',
-    help: 'Folder containing game_scarlett_master.exe',
+    help: 'Game folder (with MicrosoftGame.config)',
   },
   {
     key: 'larpExe',
@@ -235,6 +235,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'cpuOptimized',
+    label: 'Zen 5 Optimized Build',
+    description: 'On by default: on an AMD Ryzen 9000 / Zen 5 CPU, Play starts vodka-znver5.exe, built for that CPU (AVX-512). Other CPUs always use vodka.exe. Turning it off or on prepares the pipeline cache once more. Turn Off if the game crashes at start on a Zen 5 CPU.',
+    control: 'toggle',
+  },
+  {
     key: 'subrenderWorkers',
     label: 'Subrender Workers',
     description: 'Command recording threads (valid range: 5–8; runtime clamps outside this range).',
@@ -319,8 +325,8 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
-    key: 'viceCityPack',
-    label: 'Vice City Pack',
+    key: 'addOnPack',
+    label: 'Add-on Pack',
     description: 'Owned add-on entitlement · 9PLVSSH8849X',
     control: 'toggle',
   },
@@ -395,7 +401,7 @@ export const keybindGroups: KeybindGroupMeta[] = [
       { key: 'MoveDown', label: 'Move Backward / Brake', pad: 'LS Down', description: 'Walk backward or brake/reverse vehicles.' },
       { key: 'MoveLeft', label: 'Move Left / Steer Left', pad: 'LS Left', description: 'Strafe or steer left.' },
       { key: 'MoveRight', label: 'Move Right / Steer Right', pad: 'LS Right', description: 'Strafe or steer right.' },
-      { key: 'Sprint', label: 'Auto-Sprint Key (Optional)', pad: 'Sprint', description: 'Optional extra auto-sprint key (Shift already sprints via A on GTA V / Classic default, or via LS on GTA VI Standard).' },
+      { key: 'Sprint', label: 'Auto-Sprint Key (Optional)', pad: 'Sprint', description: 'Optional extra auto-sprint key (Shift already sprints via A on Classic default, or via LS on Standard).' },
     ],
   },
   {
@@ -403,13 +409,13 @@ export const keybindGroups: KeybindGroupMeta[] = [
     actions: [
       { key: 'RT', label: 'Fire / Attack', pad: 'RT', description: 'Primary trigger (shoot on foot, fire in vehicles).' },
       { key: 'LT', label: 'Aim / Brake', pad: 'LT', description: 'Left trigger (aim on foot, cinematic speed down).' },
-      { key: 'A', label: 'Sprint / Confirm', pad: 'A', description: 'Shift sprints/runs on GTA V (Classic) default; Enter confirms menus (Space jumps on GTA VI Standard).' },
-      { key: 'B', label: 'Reload / Cancel', pad: 'B', description: 'R reloads on GTA V (Classic) default; Backspace goes back in menus (Ctrl crouches on GTA VI Standard).' },
-      { key: 'X', label: 'Jump / Melee', pad: 'X', description: 'Space jumps/climbs/boat jumps on GTA V (Classic) default, or Auto Drive (R reloads on GTA VI Standard).' },
+      { key: 'A', label: 'Sprint / Confirm', pad: 'A', description: 'Shift sprints/runs on Classic default; Enter confirms menus (Space jumps on Standard).' },
+      { key: 'B', label: 'Reload / Cancel', pad: 'B', description: 'R reloads on Classic default; Backspace goes back in menus (Ctrl crouches on Standard).' },
+      { key: 'X', label: 'Jump / Melee', pad: 'X', description: 'Space jumps/climbs/boat jumps on Classic default, or Auto Drive (R reloads on Standard).' },
       { key: 'Y', label: 'Enter / Exit Vehicle', pad: 'Y', description: 'Enter, hijack, or exit vehicles.' },
       { key: 'LB', label: 'Weapon Wheel', pad: 'LB', description: 'Hold Tab for Weapon Wheel (mouse selects; scroll cycles items).' },
       { key: 'RB', label: 'Cover / Car Fire', pad: 'RB', description: 'Take cover on foot or fire from vehicles.' },
-      { key: 'LS', label: 'Crouch / Horn / Gear', pad: 'LS', description: 'Ctrl crouches on GTA V (Classic) default; horn in cars, landing gear in aircraft (Shift sprints on GTA VI Standard).' },
+      { key: 'LS', label: 'Crouch / Horn / Gear', pad: 'LS', description: 'Ctrl crouches on Classic default; horn in cars, landing gear in aircraft (Shift sprints on Standard).' },
       { key: 'RS', label: 'Look Behind', pad: 'RS', description: 'Look behind on foot and in vehicles (C or Middle Click).' },
     ],
   },
@@ -493,6 +499,7 @@ export const gameTabPathKeys: (keyof Paths)[] = ['gameDir', 'larpExe', 'dataDir'
 /** Advanced tuning fields moved cleanly out of everyday tabs. */
 export const advancedEngineFields: string[] = [
   'asyncCompute',
+  'cpuOptimized',
   'pipelineWorkers',
   'lazyPipelines',
   'subrenderWorkers',
@@ -508,7 +515,7 @@ export const advancedEngineFields: string[] = [
   'sync_interval',
 ]
 
-export const advancedOverrideFields: string[] = ['diagnosticMode', 'mfgUnlocker', 'ultimateEdition', 'viceCityPack']
+export const advancedOverrideFields: string[] = ['diagnosticMode', 'mfgUnlocker', 'ultimateEdition', 'addOnPack']
 
 /** Friendly player-facing description overrides for common settings.ini fields. */
 export const friendlyDescriptions: Record<string, string> = {

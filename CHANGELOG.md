@@ -22,7 +22,7 @@
   - **Automatic OG VODKA shader sync**: launcher and `play.ps1` / `get-runtimes.ps1` sync the latest replacement shaders from `skuza-oss/vodka` with SHA-256 verification and offline local fallback.
   - **Diagnostic Mode & Crash Minidumps**: adds launcher Diagnostic Mode (`LARP_DIAGNOSTIC`, `LARP_CRASH_LOG`, `LARP_CRASH_DUMP_DIR`), enables `TRACE` logging in release builds when requested, writes backtraces, loaded module lists, and Windows minidumps (`MiniDumpWriteDump`), and marks diagnostic env vars as runtime-only in the pipeline manifest.
   - **PC Setup & Pipeline defaults**: adds Windows Defender exclusion check/apply and cache drive storage-tier detection (NVMe / SATA / HDD); enables `lazy_pipelines` by default and adds configurable `pipeline_workers`.
-  - **Controls default & presets**: defaults keyboard bindings to GTA V Default / Classic with one-click switching to GTA VI Standard, adds fallback save paths for `bindings.ini`, and updates Chinese/English F10 menu and launcher translations.
+  - **Controls default & presets**: defaults keyboard bindings to Classic with one-click switching to Standard, adds fallback save paths for `bindings.ini`, and updates Chinese/English F10 menu and launcher translations.
 
 ## 1.4.1-pre.1 — RT crash/hang fixes, warm-start 32-bit VA guard, 8–10 GB VRAM paging fixes, and performance/controls updates
 
@@ -34,7 +34,7 @@
   - Tighten owned-copy slab slack (`ownedslab`) to 16 MiB on `<10 GiB` cards and stop growing new 16 MiB slab heaps while `used >= target()`.
   - Track idle age on `Kind::CardTilesFixed` as well as `Kind::Card` heaps and trim empty card heaps after 1 s whenever VRAM exceeds the OS budget.
 - **Controls, Launcher & Performance (merged since v1.4.0)**:
-  - Default GTA VI controller bindings + Standard/Classic presets (#81, #68).
+  - Default controller bindings + Standard/Classic presets (#81, #68).
   - Launcher Custom Environment Variables UI and diagnostic presets (#82).
   - Auto-enabled `GPU_UPLOAD` direct fed heap, task-graph join wakeup, adaptive wait polling (#79), and DirectStorage adaptive staging / sharded texevent pool (#80).
 
@@ -113,7 +113,7 @@
 - **No dark outlines above trees** (larp PR #3535; on for AMD except RX 6000).
 - **Frame generation**: no more 5 fps lock (Anti-Lag 2 pauses while frame generation runs); no crash in AMD's frame generation library after a GPU reset.
 - **Ultrawide**: 5120x1440, 3840x1600, 3440x1440 and 2560x1080 in the Resolution list; the Ultrawide toggle no longer crashes at start.
-- AMD stability fixes from ReVictory-RDNA3 (sparse unmaps after copies, barrier scopes, ray-tracing index sizes). Contributions: FSR FG version choice (#6), even frame pacing (#7), RT dispatch guard (#8), all opt-in.
+- AMD stability fixes (sparse unmaps after copies, barrier scopes, ray-tracing index sizes). Contributions: FSR FG version choice (#6), even frame pacing (#7), RT dispatch guard (#8), all opt-in.
 
 ## 1.1.0 — AMD Anti-Lag 2
 
@@ -390,7 +390,7 @@ Drop-in update over `v0.4.13` with **zero shader-cache or PSO-cache invalidation
 
 ## 0.4.10 — Update Mirror
 
-- **Updates keep working when GitHub is down:** the launcher checks GitHub first and falls back to the mirror at [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka) when GitHub cannot be reached or the download fails. Each download is still checked against the `SHA256SUMS.txt` of the release it came from.
+- **Updates keep working when GitHub is down:** the launcher checks GitHub first and falls back to a mirror when GitHub cannot be reached or the download fails (the mirror has since been removed from vodka-rdna). Each download is still checked against the `SHA256SUMS.txt` of the release it came from.
 
 ## 0.4.9 — Foliage Vertex Explosion Fix
 
@@ -456,7 +456,7 @@ Drop-in launcher update over `v0.4.3` with **0% DXIL shader-cache and 0% PSO-cac
 - **Interface Size / WebView Zoom (`Appearance → Interface size`):**
   - Added live UI scaling powered by Tauri's `getCurrentWebview().setZoom(...)` (with `core:webview:allow-set-webview-zoom` capability) and updated default window dimensions (`1040×700`, minimum `820×560`, dark `#0c0b0a` background on startup to prevent white flash).
 
-## 0.4.3 — HDR-Safe AMD RCAS/CAS Sharpening (Replacing NIS) + Native Hybrid Rockstar PC Keyboard & Mouse + PC Key-Cap Prompts (0% Shader & PSO Cache Impact)
+## 0.4.3 — HDR-Safe AMD RCAS/CAS Sharpening (Replacing NIS) + Native Hybrid PC Keyboard & Mouse + PC Key-Cap Prompts (0% Shader & PSO Cache Impact)
 
 Drop-in update over `v0.4.2` with **0% DXIL shader-cache and 0% PSO-cache invalidation** (all cached shaders, pipelines, saves, settings, and runtimes stay intact). Built with **Fat LTO (`x86-64-v3`)**, `_Mtx_init_in_situ` verified, `384/384` unit tests passing, and `vodka-launcher.exe` `0.4.3`:
 
@@ -464,9 +464,9 @@ Drop-in update over `v0.4.2` with **0% DXIL shader-cache and 0% PSO-cache invali
   - Dropped NVIDIA NIS (`nis/` removed) and added native compute shaders for **AMD FidelityFX RCAS** (default — analytical anti-ringing lobe bounds + single-pixel denoise damping for RT/DLSS) and **AMD FidelityFX CAS** (3×3 contrast-adaptive micro-contrast), selectable live via **VODKA Launcher** (**Settings → Upscaling & Frame Gen**), the in-game **F10 overlay**, `settings.ini` (`upscaler_sharpener = rcas | cas`), or `LARP_SHARPENER`.
   - Both shaders wrap linear pre-tonemap HDR in a hue-preserving perceptual Reinhard transform with a local neighborhood radiance ceiling, eliminating NIS's dark halos, shimmering midtones, and bloom blowups.
   - Default upscaler sharpening is now subtle **`0.2` HDR-safe RCAS** (`Auto (0.2)`), easily adjustable (`0.1`–`1.0`) or disabled (`Off`) live.
-- **Native Hybrid Rockstar PC Keyboard & Mouse Support (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later):**
+- **Native Hybrid PC Keyboard & Mouse Support (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later):**
   - **Surgical Native RAGE Action Bridge (`larp-hle/native_actions.rs`):** Scroll-wheel weapon switching (`WheelUp`/`WheelDown` on foot and in Weapon Wheel, leaving Map zoom & Menus untouched), `H` headlights without ducking, `G` quick-throw / detonate explosives, `X` swap camera shoulder while aiming (suppresses jump), `Ctrl` underwater dive, `RMB` car/boat drive-by aim without braking or opening Weapon Wheel, and **0 ms** instant minigame right-stick detection (lockpicking, hotwiring, fishing).
-  - **Per-Seat Driving, Boats, Aircraft & Smart Camera Auto-Center (`larp-hle/vehicle.rs`, `mouselook.rs`):** Land vehicles (`W`/`S` gas/brake, `Shift`/`Ctrl` lean, `Space` handbrake, `LMB` fire, `RMB` aim), boats (`Space` stays boat-to-boat jump), Cinematic Camera (`Space` Auto Drive, `LMB`/`RMB` speed), aircraft (`Q`/`E` rudder yaw, `Space` fire), wheelchair detection, and `VehicleAutoCenter = auto` (1.5 s GTA V PC free-look hold, `F8` cycles live).
+  - **Per-Seat Driving, Boats, Aircraft & Smart Camera Auto-Center (`larp-hle/vehicle.rs`, `mouselook.rs`):** Land vehicles (`W`/`S` gas/brake, `Shift`/`Ctrl` lean, `Space` handbrake, `LMB` fire, `RMB` aim), boats (`Space` stays boat-to-boat jump), Cinematic Camera (`Space` Auto Drive, `LMB`/`RMB` speed), aircraft (`Q`/`E` rudder yaw, `Space` fire), wheelchair detection, and `VehicleAutoCenter = auto` (1.5 s PC free-look hold, `F8` cycles live).
   - **PC Keyboard Key-Cap & PlayStation Button Prompts (`larp-game/prompts.rs`, `Prompts = auto`):** Replaces on-screen Xbox icons with crisp vector PC key caps dynamically matching `bindings.ini` (switchable to `auto`, `keys`, `xbox`, or `playstation`).
   - **Live `F10 → Controls` Editor & Upgraded Launcher Keybinds Tab (`menu.rs`, `bindings.rs`, `launcher`):** Live in-game rebinding (including `Mouse1`–`Mouse5` and `CapsLock`) with atomic saves, `0xE000` extended scan codes, Settings header/separator hover skip & scroll-edge clipping, controller coexistence without stationary mouse stealing focus, automatic default `bindings.ini` creation, and `Classic` in-game controller scheme reminders.
 

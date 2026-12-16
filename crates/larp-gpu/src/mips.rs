@@ -2073,7 +2073,7 @@ pub(crate) fn submission() {
     }
     with_mips(|m| m.store.trim());
     if compact_enabled() {
-        check_compaction();
+        check_compaction(frame);
     }
 }
 
@@ -2119,6 +2119,11 @@ const SPARSE_MILLI: u64 = 500;
 /// Relocations refused in a look before it ends (no room in fuller heaps).
 const COMPACT_MOST_REFUSED: u32 = 4;
 
+/// An unchanged sparse heap can refuse the same four moves every frame.
+/// Let pending lists retire before rescanning. Store trimming still runs
+/// every frame, and a busy handles lock never counts as a failed move.
+const COMPACT_RETRY_FRAMES: u64 = 8;
+
 /// Since the start: textures moved and their bytes, kept ones dropped from
 /// sparse heaps, moves refused.
 static COMPACTED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -2159,7 +2164,11 @@ fn single_plane_subresources(desc: &D3D12_RESOURCE_DESC) -> Option<u32> {
 /// Heap statistics take allocator locks. Check pressure first and sample
 /// fragmentation without holding up streaming workers on the handles lock.
 /// The move itself always rechecks the live handles and the allocator.
-fn check_compaction() {
+fn check_compaction(frame: u64) {
+    static RETRY_AFTER: AtomicU64 = AtomicU64::new(0);
+    if frame < RETRY_AFTER.load(Relaxed) {
+        return;
+    }
     static COMPACT_ALWAYS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let always = *COMPACT_ALWAYS.get_or_init(|| {
         std::env::var("LARP_COMPACT_TEXTURES")
@@ -2173,16 +2182,14 @@ fn check_compaction() {
         return;
     }
     let Some((sparse, free)) = crate::texheap::sparse(SPARSE_MILLI, COMPACT_HEAPS) else { return };
-    if sparse.is_empty() || free == 0 {
-        return;
+    if !sparse.is_empty() && free != 0 {
+        let Ok(mut guard) = MIPS.try_lock() else { return };
+        let Some(m) = guard.as_mut() else { return };
+        if compact(m, &sparse) {
+            return;
+        }
     }
-    // Under pressure we can retry on the next frame if a worker is
-    // publishing a change. Never stall a submission for optional upkeep.
-    if let Ok(mut guard) = MIPS.try_lock()
-        && let Some(m) = guard.as_mut()
-    {
-        compact(m, &sparse);
-    }
+    RETRY_AFTER.store(frame.saturating_add(COMPACT_RETRY_FRAMES), Relaxed);
 }
 
 fn compaction_pressure(figures: Option<(u64, u64)>, always: bool) -> Option<bool> {
@@ -2193,8 +2200,9 @@ fn compaction_pressure(figures: Option<(u64, u64)>, always: bool) -> Option<bool
     }
 }
 
-fn compact(m: &mut Mips, sparse: &[u64]) {
-    let Some(host) = crate::host::host() else { return };
+/// Whether this pass dropped a kept texture or queued a move.
+fn compact(m: &mut Mips, sparse: &[u64]) -> bool {
+    let Some(host) = crate::host::host() else { return false };
     let rank = |heap: u64| sparse.iter().position(|&h| h == heap);
     // Kept textures there go first: nothing shows them.
     let frame = crate::frame::current();
@@ -2275,6 +2283,7 @@ fn compact(m: &mut Mips, sparse: &[u64]) {
     }
     COMPACTED[0].fetch_add(moved as u64, Relaxed);
     COMPACTED[1].fetch_add(bytes, Relaxed);
+    moved != 0 || dropped != 0
 }
 
 /// The compaction since the start (the budget's line, `crate::cardmem`):

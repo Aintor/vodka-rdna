@@ -994,7 +994,14 @@ pub fn render_phases_create(blake3_hex: &str, base: usize) {
     // SAFETY: the table is for this exact image (its hash), mapped at
     // `base`, and no title code runs yet.
     match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, phases_created as *const () as usize, &PHASES_CREATE) } {
-        Ok(()) => tracing::debug!("hook: frame_render_phases_create at title+{:#x} (held until every pipeline is made)", f.rva),
+        Ok(()) => {
+            // Only a successfully installed loading barrier can replace the menu input hold.
+            if larp_gpu::pipeline::render_phase_wait_installed() {
+                tracing::info!("pipelines: menu input enabled during startup, waiting at render phases");
+            } else {
+                tracing::info!("pipelines: menu input held during startup (LARP_MENU_INPUT_HOLD)");
+            }
+        }
         Err(e) => tracing::warn!("hook: frame_render_phases_create at title+{:#x} not placed: {e}; {WITHOUT}", f.rva),
     }
 }
@@ -2107,7 +2114,7 @@ pub fn settings(blake3_hex: &str, base: usize) {
 /// `jmp rel8`. Both guards are compared before either is written. Call before the title runs.
 ///
 /// From Darner's vi_patch (crates/darner-loader/src/vi_patch.rs, GPL-3.0, TrustNo1,
-/// git.gtahub.st/trustno1/Darner, release v2026.12.04.01), one of ZiZc3's VI-Patch effects.
+/// Darner by TrustNo1, release v2026.12.04.01), one of ZiZc3's VI-Patch effects.
 pub fn aim_vignette(blake3_hex: &str, base: usize) {
     use larp_game::settings::ScreenEffect;
     if larp_hle::settings::screen_effect_kept(ScreenEffect::AimVignette) {
