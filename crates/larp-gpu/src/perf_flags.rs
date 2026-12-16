@@ -66,6 +66,16 @@ pub(crate) fn cache_pack() -> bool {
     env_bool(&ON, "LARP_CACHE_PACK", "cache-v06 packfiles for shaders and pipeline blobs")
 }
 
+/// A texture's paging wait past one heartbeat on a card at its target
+/// (`crate::residency`, `crate::cardmem`): the streaming pressure raises at
+/// once and the next sweep lets every empty card heap go
+/// (`LARP_PAGING_SHED`, default on).
+#[inline]
+pub(crate) fn paging_shed() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_PAGING_SHED", "shed VRAM at once after a paging stall")
+}
+
 /// Refill spares in the background once a quarter of the arena is used.
 #[inline]
 pub(crate) fn upload_arena_ahead() -> bool {
