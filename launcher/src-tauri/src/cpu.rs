@@ -55,13 +55,30 @@ fn same_release(a: &Path, b: &Path) -> bool {
 
 /// The one release build ID (`VODKA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`)
 /// in a program's bytes, as `scripts/build-release.ps1` checks it: `None`
-/// without one, or with two different ones.
+/// without one, or with two different ones. Remembered per path while the
+/// file's length and modification time stay the same: one Play asks several
+/// times, and each read is a whole program of tens of MB.
 pub fn build_id(path: &Path) -> Option<String> {
+    use std::{collections::HashMap, sync::Mutex, time::SystemTime};
+    type Seen = HashMap<PathBuf, (u64, SystemTime, Option<String>)>;
+    static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
+    let meta = std::fs::metadata(path).ok()?;
+    let stamp = (meta.len(), meta.modified().ok()?);
+    if let Some((len, time, id)) = SEEN.lock().unwrap().as_ref().and_then(|seen| seen.get(path))
+        && (*len, *time) == stamp
+    {
+        return id.clone();
+    }
+    let id = scan_build_id(&std::fs::read(path).ok()?);
+    SEEN.lock().unwrap().get_or_insert_with(HashMap::new).insert(path.to_path_buf(), (stamp.0, stamp.1, id.clone()));
+    id
+}
+
+fn scan_build_id(bytes: &[u8]) -> Option<String> {
     const TAG: &[u8] = b"VODKA-BUILD-ID:";
     const LEN: usize = 12 + 1 + 14;
-    let bytes = std::fs::read(path).ok()?;
     let mut found: Option<&[u8]> = None;
-    let mut rest = bytes.as_slice();
+    let mut rest = bytes;
     while let Some(at) = rest.windows(TAG.len()).position(|w| w == TAG) {
         let tail = &rest[at + TAG.len()..];
         rest = tail;

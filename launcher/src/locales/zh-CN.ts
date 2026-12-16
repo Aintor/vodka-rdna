@@ -855,6 +855,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Settings for your VRAM": "显存推荐设置",
   "NVIDIA shader cache profile": "NVIDIA 着色器缓存配置",
   "GPU used by vodka.exe": "vodka.exe 使用的 GPU",
+  "GPU used by vodka-znver5.exe": "vodka-znver5.exe 使用的 GPU",
   "Hardware-accelerated GPU scheduling": "硬件加速 GPU 调度",
   "Game files": "游戏文件",
   "Controller remappers": "手柄映射程序",
