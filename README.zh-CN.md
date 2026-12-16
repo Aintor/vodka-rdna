@@ -86,7 +86,7 @@ VODKA 从不检查显卡是不是 AMD，所以 larp 的 AMD 版本里那些兼�
 ## 配置要求
 
 - **AMD Radeon 显卡**，支持 Direct3D 12、Shader Model 6.6 和硬件光线追踪。只在 RX 7900 XTX 上测试过。NVIDIA 显卡请直接用 [VODKA](https://github.com/skuza-oss/vodka)。
-- Windows 10 或 11 x64，支持 AVX2 的 x86-64-v3 处理器。
+- Windows 10 或 11 x64，支持 AVX2 的 x86-64-v3 处理器。在 AMD Zen 5 处理器（Ryzen 9000）上，启动器会运行为其编译（AVX-512）的 `vodka-znver5.exe`；可在 设置 → 高级 → Zen 5 优化版本 中关闭。
 - 程序旁边需要 Microsoft Direct3D 12 Agility SDK 1.620.2 和 AMD FidelityFX（`play.ps1` 会自动下载）。
 - 你自己的 Xbox Series 版游戏副本。
 

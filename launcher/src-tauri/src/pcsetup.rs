@@ -1059,7 +1059,8 @@ fn check_cache_drive(cache_dir: &Path) -> Check {
 pub fn run_checks(config: &Config, root: &Path, base: &Path, console: &str, texture: &str) -> Vec<Check> {
     let facts = facts();
     let procs = processes();
-    let exe = &config.paths.larp_exe;
+    // (the program Play starts: the Zen 5 build when this CPU runs it)
+    let exe = &crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
     checks.extend(check_preset(&facts, console, texture));
@@ -1079,7 +1080,7 @@ pub fn run_checks(config: &Config, root: &Path, base: &Path, console: &str, text
 
 /// Applies the system fix of check `id` (the preset is the frontend's).
 pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<String> {
-    let exe = &config.paths.larp_exe;
+    let exe = &crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
     match id {
         "pagefile" => {
             let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
@@ -1102,11 +1103,19 @@ pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<Stri
             }
         }
         "gpupref" => {
-            let status = command("reg.exe")
-                .args(["add", GPU_PREFS_KEY, "/v", &exe.to_string_lossy(), "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"])
-                .status()?;
-            if !status.success() {
-                bail!("Windows refused the GPU preference.");
+            // Both builds, so turning the Zen 5 build off or on keeps the preference.
+            let zen5 = config.paths.larp_exe.with_file_name(crate::cpu::ZEN5);
+            let mut programs = vec![config.paths.larp_exe.clone()];
+            if zen5.is_file() {
+                programs.push(zen5);
+            }
+            for program in programs {
+                let status = command("reg.exe")
+                    .args(["add", GPU_PREFS_KEY, "/v", &program.to_string_lossy(), "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"])
+                    .status()?;
+                if !status.success() {
+                    bail!("Windows refused the GPU preference.");
+                }
             }
             Ok("vodka.exe now runs on the High performance GPU.".into())
         }

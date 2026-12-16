@@ -470,7 +470,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
+            "vodka.exe" | "vodka-znver5.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
             | "README.zh-CN.md" | "CHANGELOG.md" | "play.ps1",
             None,
         ) => Some(clean),
@@ -602,9 +602,12 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
         "Downloaded release archive contained no VODKA files"
     );
 
-    // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
-    // before touching shader-replace/ or the launcher executable.
-    entries.sort_by_key(|(rel, _)| if rel == Path::new("vodka.exe") { 0 } else { 1 });
+    // Replace the game programs first (either may be the one running) so if an external
+    // game process holds a lock we abort cleanly before touching shader-replace/ or the
+    // launcher executable.
+    entries.sort_by_key(|(rel, _)| {
+        if rel == Path::new("vodka.exe") || rel == Path::new(crate::cpu::ZEN5) { 0 } else { 1 }
+    });
 
     // Track shipped shader-replace/ files so retired .dxil/.views files left over from
     // older releases are pruned once the new release is written.

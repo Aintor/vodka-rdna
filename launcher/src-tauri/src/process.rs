@@ -371,7 +371,9 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         !config::is_launcher_exe(&paths.larp_exe),
         "VODKA Executable is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
     );
-    let mut child = command(&paths.larp_exe);
+    // (the Zen 5 build when this CPU runs it: shaders are prepared and the
+    // game plays with the same program, whose hash names the pipeline cache)
+    let mut child = command(&crate::cpu::game_exe(&paths.larp_exe, config.launch.cpu_optimized));
     child.current_dir(root);
     child
         .stdin(Stdio::null())
@@ -1014,7 +1016,7 @@ impl Runner {
                 sync_latest_og_shaders(config, root, output)?;
                 ensure!(!self.active.lock().unwrap().cancelled, "Operation canceled");
                 warn_foreign_shaders(config, root, output);
-                ensure_nvprofile(&config.paths.larp_exe, root, output);
+                ensure_nvprofile(&crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized), root, output);
                 let update_recompile = recompile_marker.is_file();
                 if update_recompile || first_start_prepare(root, &config.paths.cache_dir) {
                     self.prepare_before_play(
@@ -1048,7 +1050,7 @@ impl Runner {
             && !self.active.lock().unwrap().cancelled
         {
             output.message("Applying NVIDIA shader profile (UAC prompt)…");
-            if run_nvprofile_elevated(&config.paths.larp_exe, root) {
+            if run_nvprofile_elevated(&crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized), root) {
                 let mut recheck = prepare_command(config, root, kind)?;
                 recheck.arg("nvprofile");
                 return self.execute(recheck, output, false);

@@ -1,0 +1,119 @@
+//! Which build of the game program to start: `vodka-znver5.exe`, compiled for
+//! AMD Zen 5 (`-C target-cpu=znver5`: AVX-512 and the rest of that core), when
+//! this CPU runs it and the file sits beside `vodka.exe`; otherwise the
+//! general `vodka.exe` (`x86-64-v3`).
+//!
+//! The Zen 5 build uses instructions an older CPU does not have, so the choice
+//! asks for every one of them, not only the family: an Intel CPU or a Zen 4
+//! never gets it, and neither does a Zen 5 whose AVX-512 state Windows leaves
+//! off. Its pipeline cache is its own (blobs are named by the program's
+//! hash), so preparing and playing go through the same choice.
+
+use std::path::{Path, PathBuf};
+
+/// The general build's file name, as shipped.
+pub const GENERAL: &str = "vodka.exe";
+/// The Zen 5 build's file name, beside the general one.
+pub const ZEN5: &str = "vodka-znver5.exe";
+
+/// The program to start for the configured `vodka.exe`: its Zen 5 sibling when
+/// `optimized` is on, this CPU runs it and the file is there, else `configured`.
+/// A configured path to some other file name (a test build) is kept as it is.
+pub fn game_exe(configured: &Path, optimized: bool) -> PathBuf {
+    pick(configured, optimized, runs_zen5())
+}
+
+fn pick(configured: &Path, optimized: bool, zen5: bool) -> PathBuf {
+    if !optimized || !zen5 {
+        return configured.to_path_buf();
+    }
+    let general = configured
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(GENERAL));
+    if !general {
+        return configured.to_path_buf();
+    }
+    let sibling = configured.with_file_name(ZEN5);
+    if sibling.is_file() { sibling } else { configured.to_path_buf() }
+}
+
+/// Whether this CPU is an AMD Zen 5 (family 1Ah) or later with everything the
+/// `znver5` build was compiled to use, and Windows has those enabled.
+pub fn runs_zen5() -> bool {
+    amd_family().is_some_and(|family| family >= 0x1A) && zen5_features()
+}
+
+/// The CPU family of an AMD processor (base plus extended), or `None` for
+/// another vendor.
+fn amd_family() -> Option<u32> {
+    use std::arch::x86_64::__cpuid;
+    // (CPUID leaves 0 and 1 exist on every x86-64 processor)
+    let vendor = __cpuid(0);
+    let name = [vendor.ebx, vendor.edx, vendor.ecx];
+    let bytes: Vec<u8> = name.iter().flat_map(|r| r.to_le_bytes()).collect();
+    if bytes != b"AuthenticAMD" {
+        return None;
+    }
+    let eax = __cpuid(1).eax;
+    let base = (eax >> 8) & 0xF;
+    Some(if base == 0xF { base + ((eax >> 20) & 0xFF) } else { base })
+}
+
+/// The target features `-C target-cpu=znver5` turns on beyond `x86-64-v3`
+/// (`rustc --print cfg`), each detected with the OS's saved-state support.
+fn zen5_features() -> bool {
+    use std::arch::is_x86_feature_detected as has;
+    has!("avx512f")
+        && has!("avx512bw")
+        && has!("avx512cd")
+        && has!("avx512dq")
+        && has!("avx512vl")
+        && has!("avx512bf16")
+        && has!("avx512bitalg")
+        && has!("avx512ifma")
+        && has!("avx512vbmi")
+        && has!("avx512vbmi2")
+        && has!("avx512vnni")
+        && has!("avx512vp2intersect")
+        && has!("avx512vpopcntdq")
+        && has!("avxvnni")
+        && has!("gfni")
+        && has!("vaes")
+        && has!("vpclmulqdq")
+        && has!("adx")
+        && has!("aes")
+        && has!("pclmulqdq")
+        && has!("rdrand")
+        && has!("rdseed")
+        && has!("sha")
+        && has!("sse4a")
+        && has!("xsavec")
+        && has!("xsaveopt")
+        && has!("xsaves")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_the_zen5_sibling_only_when_all_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let general = dir.path().join(GENERAL);
+        std::fs::write(&general, b"").unwrap();
+        // No sibling yet: always the general build.
+        assert_eq!(pick(&general, true, true), general);
+        let zen5 = dir.path().join(ZEN5);
+        std::fs::write(&zen5, b"").unwrap();
+        assert_eq!(pick(&general, true, true), zen5);
+        assert_eq!(pick(&general, false, true), general, "turned off in Settings");
+        assert_eq!(pick(&general, true, false), general, "a CPU without Zen 5's instructions");
+        // A configured test build keeps its own name.
+        let other = dir.path().join("vodka-test.exe");
+        assert_eq!(pick(&other, true, true), other);
+        // Case does not matter on Windows.
+        let upper = dir.path().join("VODKA.EXE");
+        assert_eq!(pick(&upper, true, true), dir.path().join(ZEN5));
+    }
+}

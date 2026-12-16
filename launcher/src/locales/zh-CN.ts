@@ -493,6 +493,8 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Keyboard Right Stick right fallback (L by default).": "键盘模拟右摇杆向右（默认 L）。",
   "Keyboard Right Stick up fallback (I by default).": "键盘模拟右摇杆向上（默认 I）。",
   "Lazy Pipeline Compilation": "延迟编译管线",
+  "Zen 5 Optimized Build": "Zen 5 优化版本",
+  "On by default: on an AMD Ryzen 9000 / Zen 5 CPU, Play starts vodka-znver5.exe, built for that CPU (AVX-512). Other CPUs always use vodka.exe. Turning it off or on prepares the pipeline cache once more. Turn Off if the game crashes at start on a Zen 5 CPU.": "默认开启：在 AMD Ryzen 9000 / Zen 5 CPU 上，开始游戏时启动专为该 CPU 编译的 vodka-znver5.exe（AVX-512）。其他 CPU 始终使用 vodka.exe。切换此项后管线缓存会重新准备一次。若在 Zen 5 CPU 上启动即崩溃，请关闭。",
   "Leave blank to use bundled shader-replace/": "留空以使用自带的 shader-replace/ 目录",
   "Left contextual action / radio.": "左侧情境操作或收音机。",
   "Left trigger (aim on foot, cinematic speed down).": "左扳机：步行时瞄准，在电影视角下降低速度。",

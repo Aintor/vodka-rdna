@@ -125,6 +125,8 @@ pub struct LaunchOptions {
     pub use_mfg_unlocker: bool,
     pub mfg_unlocker: PathBuf,
     pub diagnostic_mode: bool,
+    /// Start `vodka-znver5.exe` on an AMD Zen 5 CPU that runs it (`crate::cpu`).
+    pub cpu_optimized: bool,
     #[serde(default)]
     pub graphics_preset: String,
     #[serde(default)]
@@ -169,6 +171,7 @@ impl Default for LaunchOptions {
             use_mfg_unlocker: false,
             mfg_unlocker: PathBuf::new(),
             diagnostic_mode: false,
+            cpu_optimized: true,
             graphics_preset: String::new(),
             graphics_override: false,
             custom_env: BTreeMap::new(),
