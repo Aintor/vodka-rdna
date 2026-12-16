@@ -1108,6 +1108,7 @@ pub fn prepare_shaders(
         let _ = std::io::stdout().flush();
     }
 
+    larp_hle::modules::d3d12x::flush_shader_cache();
     let (hits, misses) = larp_hle::modules::d3d12x::shader_cache_stats();
     println!(
         "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} skipped)",
