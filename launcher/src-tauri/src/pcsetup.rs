@@ -446,7 +446,8 @@ fn check_gpu_preference(facts: &Facts, exe: &Path) -> Option<Check> {
     if facts.adapters < 2 || !exe.is_file() {
         return None;
     }
-    let title = "GPU used by vodka.exe";
+    let zen5 = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(crate::cpu::ZEN5));
+    let title = if zen5 { "GPU used by vodka-znver5.exe" } else { "GPU used by vodka.exe" };
     Some(if gpu_pref_value(exe).is_some_and(|v| v.contains("GpuPreference=2")) {
         Check::new("gpupref", title, Status::Ok, "Set to High performance.")
     } else {
@@ -1059,7 +1060,8 @@ fn check_cache_drive(cache_dir: &Path) -> Check {
 pub fn run_checks(config: &Config, root: &Path, base: &Path, console: &str, texture: &str) -> Vec<Check> {
     let facts = facts();
     let procs = processes();
-    let exe = &config.paths.larp_exe;
+    // (the program Play starts: the Zen 5 build when this CPU runs it)
+    let exe = &crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
     checks.extend(check_preset(&facts, console, texture));
@@ -1079,7 +1081,7 @@ pub fn run_checks(config: &Config, root: &Path, base: &Path, console: &str, text
 
 /// Applies the system fix of check `id` (the preset is the frontend's).
 pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<String> {
-    let exe = &config.paths.larp_exe;
+    let exe = &crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
     match id {
         "pagefile" => {
             let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
@@ -1102,13 +1104,27 @@ pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<Stri
             }
         }
         "gpupref" => {
-            let status = command("reg.exe")
-                .args(["add", GPU_PREFS_KEY, "/v", &exe.to_string_lossy(), "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"])
-                .status()?;
-            if !status.success() {
-                bail!("Windows refused the GPU preference.");
+            // Both builds, so turning the Zen 5 build off or on keeps the preference.
+            let zen5 = config.paths.larp_exe.with_file_name(crate::cpu::ZEN5);
+            let mut programs = vec![config.paths.larp_exe.clone()];
+            if zen5.is_file() {
+                programs.push(zen5);
             }
-            Ok("vodka.exe now runs on the High performance GPU.".into())
+            let both = programs.len() > 1;
+            for program in programs {
+                let status = command("reg.exe")
+                    .args(["add", GPU_PREFS_KEY, "/v", &program.to_string_lossy(), "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"])
+                    .status()?;
+                if !status.success() {
+                    bail!("Windows refused the GPU preference.");
+                }
+            }
+            Ok(if both {
+                "vodka.exe and vodka-znver5.exe now run on the High performance GPU."
+            } else {
+                "vodka.exe now runs on the High performance GPU."
+            }
+            .into())
         }
         "defender" => {
             let targets = defender_target_paths(&config.paths.cache_dir, facts().vendor == 0x1002);

@@ -65,6 +65,7 @@ export interface LaunchOptions {
   useMfgUnlocker: boolean
   mfgUnlocker: string
   diagnosticMode: boolean
+  cpuOptimized: boolean
   graphicsPreset: string
   graphicsOverride: boolean
   customEnv: Values
