@@ -46,6 +46,21 @@
 
 **遇到问题**：请到 [Issues](https://github.com/VGLALALA/vodka-rdna/issues) 反馈，附上显卡型号、驱动版本和该 `data` 文件夹里游戏目录下的 `crashes.log`。
 
+### 手动 FSR 2× 帧生成的自适应帧调度（实验性）
+
+在启动前设置以下环境变量，重启游戏后选择 FSR 2× 帧生成。
+
+```powershell
+$env:LARP_FSR_FG_PROXY = '0'
+$env:LARP_FG_PACING = 'adaptive'
+```
+
+此模式使用独立的 DXGI 队列写入后缓冲区并提交画面，根据生成帧在 GPU 上完成的时间估算帧间隔，再延迟约半个间隔显示原始帧。最多保留一帧等待显示，可能影响延迟。建议用 PresentMon 对比相同场景下的实际显示间隔。
+
+此模式要求使用原生交换链，关闭 AMD 代理、XeSS 帧生成和 Streamline。在手动 FSR 2× 模式下，它优先于 `LARP_FG_PACE_MADE`。关闭代理可能改变 FSR 版本，对比测试时请保持代理和版本设置一致。将 `LARP_FG_PACING` 设为 `default` 或删除该变量，然后重启游戏，即可恢复原有调度方式。
+
+创建交换链时会选定队列。进入菜单或在游戏内关闭帧生成后，后缓冲区仍由该队列写入。要恢复原有队列，请切换到默认调度模式并重启游戏。
+
 ## 社区
 
 - Discord：[discord.gg/UbvZsSkxz](https://discord.gg/UbvZsSkxz)

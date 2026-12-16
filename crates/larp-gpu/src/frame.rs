@@ -80,7 +80,7 @@ pub(crate) fn even_pacing() -> bool {
             Ok("0" | "off" | "OFF" | "false" | "FALSE")
         );
         if on {
-            tracing::info!("even frame pacing enabled (LARP_EVEN_PACING=0 disables); FSR 2x uses GPU fence timing");
+            tracing::info!("even frame pacing enabled (LARP_EVEN_PACING=0 disables)");
         }
         on
     })
