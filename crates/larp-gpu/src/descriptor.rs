@@ -1227,14 +1227,18 @@ fn write_words_in_table(handle: u64, i: u32, generation: u32, carried: Option<[u
 /// misses, or names another view.
 ///
 /// So every write of a record the layer makes is counted in a stripe of
-/// record addresses ([`writing`]): the low bits of the stripe's word count
-/// the writes under way, the bits above ([`STRIPE_DONE`]) the writes done.
-/// A reader reads the stripe's word, the record, and the word again, and
-/// keeps what it read only if no write was under way and none finished
-/// meanwhile; else it reads again. The reader pays two loads and takes no
-/// lock; writers in a stripe count with no lock either, and the stripes
-/// are a line of memory each, so writers of slots apart do not share one
-/// (slots in a row lie in stripes in a row).
+/// record addresses ([`writing`]): the low 16 bits ([`STRIPE_WRITERS`])
+/// count the writes under way, bit 16 ([`STRIPE_PARKED`]) asks the last
+/// writer to wake parked readers, and the bits above ([`STRIPE_DONE`])
+/// count the writes done. A reader reads the stripe's word, the record,
+/// and the word again, and keeps what it read only if no write was under
+/// way and none finished meanwhile; else it retries, parking in
+/// `WaitOnAddress` after 32 spins unless `LARP_DESCRIPTOR_PARK=0` keeps
+/// spin-only waiting. The uncontended reader pays two loads and takes no
+/// lock; writers in a stripe count with no lock either. The 4096 stripes
+/// (512 KiB, one 128-byte cache line each) are indexed by an XOR hash of
+/// the 32-byte slot number so slots at 2 KiB strides or equal offsets in
+/// different heaps do not systematically collide.
 ///
 /// The title's own stores into records are not counted: the pool's push
 /// of a freed slot (`crate::slotfree`) stores one word, the free list's
@@ -1291,6 +1295,23 @@ pub(crate) fn writing(handle: u64) -> Writing {
     Writing(stripe)
 }
 
+/// The `LARP_DESCRIPTOR_PARK=0` kill-switch setting for a raw env value:
+/// only `0` (after trimming) disables reader parking and keeps spin-only
+/// waiting; anything else -- including an unset variable -- leaves parking on.
+fn descriptor_park_setting(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0"))
+}
+
+/// Whether contending readers in [`read_record`] park in `WaitOnAddress`
+/// after spinning (default on; `LARP_DESCRIPTOR_PARK=0` restores spin-only
+/// waiting).
+fn descriptor_park_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        descriptor_park_setting(std::env::var("LARP_DESCRIPTOR_PARK").ok().as_deref())
+    })
+}
+
 // Usually the writer finishes in a handful of instructions. If it was
 // descheduled, boosted translation threads spinning on its stripe can
 // keep it off the CPU for an entire scheduling quantum. Register only
@@ -1341,7 +1362,9 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
                 return words;
             }
         } else if spins >= 32 {
-            wait_for_writer(stripe, before);
+            if descriptor_park_enabled() {
+                wait_for_writer(stripe, before);
+            }
             spins = 0;
         }
         spins += 1;
@@ -2058,6 +2081,15 @@ mod placed_view_tests {
         assert_eq!(read_record::<8>(handle), [VIEW_TAG, 17, 23, 1, 2, 3, 4, 5]);
         write_words_in_table(handle, 31, 41, None);
         assert_eq!(slot, [VIEW_TAG, 31, 41, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn descriptor_park_kill_switch_parses_zero_and_defaults_on() {
+        assert!(descriptor_park_setting(None));
+        assert!(descriptor_park_setting(Some("")));
+        assert!(descriptor_park_setting(Some("1")));
+        assert!(!descriptor_park_setting(Some("0")));
+        assert!(!descriptor_park_setting(Some(" 0 ")));
     }
 
     #[test]
