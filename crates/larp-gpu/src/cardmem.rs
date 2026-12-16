@@ -43,7 +43,7 @@
 //! line ([`line`]).
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use crate::hostmem::Pool;
@@ -154,12 +154,11 @@ struct Look {
     frame: u64,
     at: Option<Instant>,
     figures: Option<Figures>,
-    shared: u64,
     heaps: u64,
     placed: u64,
 }
 
-static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, shared: 0, heaps: 0, placed: 0 });
+static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0, placed: 0 });
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
@@ -176,9 +175,10 @@ fn refresh_look(l: &mut Look) {
         return;
     }
     let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, _, shared]| {
-        l.shared = shared;
-        Figures { budget: if asked == 0 { system } else { system.min(asked) }, system, used }
+    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
+        budget: if asked == 0 { system } else { system.min(asked) },
+        system,
+        used,
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     l.placed = 0;
@@ -328,6 +328,16 @@ impl Pressure {
     /// At level 0, with no lowering behind it.
     const NEW: Pressure = Pressure { level: 0, hot: 0, calm: 0, bounces: 0, since_lower: u32::MAX };
 
+    /// A texture waited past a heartbeat for the driver to page it in
+    /// (`crate::residency`): the card is past its budget now, whatever its
+    /// last figures said. The next [`step`](Self::step) under pressure
+    /// raises at once instead of after [`RAISE_FRAMES`].
+    pub(crate) fn paging_stalled(&mut self) {
+        if self.level < MOST_PRESSURE {
+            self.hot = self.hot.max(RAISE_FRAMES - 1);
+        }
+    }
+
     /// Steps by one frame's figures; the new level if it changed.
     pub(crate) fn step(&mut self, s: Sample) -> Option<u32> {
         self.since_lower = self.since_lower.saturating_add(1);
@@ -377,7 +387,26 @@ static PRESSURE_LEVEL: AtomicU64 = AtomicU64::new(0);
 /// The frame the pressure was last stepped in.
 static PRESSURE_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
 /// The pressure and the refusal count at its last step.
-static PRESSURE: Mutex<(Pressure, u64, Recovery)> = Mutex::new((Pressure::NEW, 0, Recovery::NEW));
+static PRESSURE: Mutex<(Pressure, u64)> = Mutex::new((Pressure::NEW, 0));
+/// [`crate::residency::paging_stalls`] at the last step.
+static PAGING_SEEN: AtomicU64 = AtomicU64::new(0);
+/// A paging stall was seen: the next trim of idle card heaps
+/// (`crate::heaps::trim_idle_card_spare`) lets every empty one go at once.
+static URGENT_TRIM: AtomicBool = AtomicBool::new(false);
+
+/// Whether a paging stall asked for an urgent trim since the last call.
+pub(crate) fn take_urgent_trim() -> bool {
+    URGENT_TRIM.swap(false, Relaxed)
+}
+
+/// Whether a new paging stall sheds VRAM now: the switch on
+/// (`LARP_PAGING_SHED`) and the card at or past its target. A paging wait
+/// past one beat also happens on a card with room (a burst of new textures
+/// on a loading screen); there it changes nothing, since lowering back
+/// takes hundreds of frames and the heaps let go would be made again.
+fn sheds_for_stall(new_stall: bool, on: bool, card: Option<Figures>) -> bool {
+    new_stall && on && card.is_some_and(|f| f.used >= f.target())
+}
 
 /// Steps the pressure once for the title's frame `frame`; called as the
 /// frame begins (`crate::frame`). A second call for the same frame does
@@ -390,23 +419,24 @@ pub(crate) fn pressure_tick(frame: u64) {
     }
     let Some((refused_total, used, budget)) = crate::pager::pressure_sample() else { return };
     let Ok(mut g) = PRESSURE.try_lock() else { return };
-    let (p, seen, recovery) = &mut *g;
+    let (p, seen) = &mut *g;
     let refused = refused_total.saturating_sub(*seen);
     *seen = refused_total;
+    // Paging waits since the last step (`crate::residency`): shed VRAM now,
+    // here, where no lock is held, and not in the wait (under the descriptor
+    // heap's lock, and the submissions').
+    let stalls = crate::residency::paging_stalls();
+    let new_stall = stalls > PAGING_SEEN.swap(stalls, Relaxed);
     let card = figures();
-    let card_over = card.is_some_and(|f| f.used > f.target());
-    let card_over_budget = card.is_some_and(|f| f.used > f.budget);
+    let paging_stalled = sheds_for_stall(new_stall, crate::perf_flags::paging_shed(), card);
+    if paging_stalled {
+        p.paging_stalled();
+        URGENT_TRIM.store(true, Relaxed);
+    }
+    let card_over = paging_stalled || card.is_some_and(|f| f.used > f.target());
+    let card_over_budget = paging_stalled || card.is_some_and(|f| f.used > f.budget);
     let pool_milli = if budget == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(budget)) as u64 };
-    let ready = recovery.sample(frame, card, budget != 0 && refused == 0 && pool_milli < 900);
-    if ready && !relief_active() {
-        RECOVERY_FRAME.store(frame, Relaxed);
-    }
-    let changed = recovery.relief.update(crate::host::now_ms(), card);
-    if changed {
-        RELIEF.store(recovery.relief.active, Relaxed);
-        tracing::info!(active = recovery.relief.active, "VRAM test: sustained pressure relief");
-    }
-    if changed || frame % SUMMARY_FRAMES == 0 {
+    if frame % SUMMARY_FRAMES == 0 {
         summary(p.level, used, budget, refused);
     }
     if let Some(level) = p.step(Sample { refused, pool_milli, card_over, card_over_budget }) {
@@ -440,8 +470,8 @@ fn texture_heap_room() -> u64 {
     })
 }
 
-/// Frames between two [`summary`] lines (about five seconds at 30 fps).
-const SUMMARY_FRAMES: u64 = 150;
+/// Frames between two [`summary`] lines (about half a minute at 30).
+const SUMMARY_FRAMES: u64 = 900;
 
 /// The card's memory in one line, in every build: the use against the
 /// budget and target, the streamed textures' heaps and what they hold, the
@@ -450,12 +480,7 @@ const SUMMARY_FRAMES: u64 = 150;
 /// (LarpCity PR #5691.)
 fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
     let mb = |b: u64| b >> 20;
-    let (f, shared, recovery_ready) = {
-        let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        refresh_look(&mut look);
-        let Some(f) = look.figures else { return };
-        (f, look.shared, RECOVERY_FRAME.load(Relaxed) == look.frame)
-    };
+    let Some(f) = figures() else { return };
     let (heaps, taken) = crate::texheap::blocks()
         .zip(crate::texheap::bytes())
         .map_or((0, 0), |([_, pooled, all], [_, taken])| (pooled, taken.saturating_sub(all.saturating_sub(pooled))));
@@ -483,11 +508,6 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64) {
         pools = %pools,
         free_in_layer_heaps_mb = free,
         card_mb = mb(f.used),
-        shared_mb = mb(shared),
-        system_budget_mb = mb(f.system),
-        promoted_mb = mb(placeline::PROMOTED.load(Relaxed)),
-        recovered_mb = mb(placeline::RECOVERED.load(Relaxed)),
-        recovery_ready, relief = relief_active(),
         budget_mb = mb(f.budget),
         target_mb = mb(f.target()),
         heaps_mb = mb(heaps),
@@ -537,32 +557,18 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
     f.used + grown + bytes <= f.target()
 }
 
-/// Preserve the mover's admission class while it builds a replacement.
-/// A concurrent allocation must never turn a regular move into a recovery.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Placement {
-    Initial,
-    Promotion,
-    Recovery(u64),
-}
-
-/// Initial copies use the four-fifths cap to leave room for the world's
-/// textures and targets. Only a hot, read-only replacement during recovery
-/// may use additional headroom. Count all placements since the last sample.
-pub(crate) fn may_place(bytes: u64, placement: Placement) -> bool {
+/// Whether a copy of title memory of `bytes` may be made in the card's
+/// memory instead of the PC's (`crate::shadow`): with it the use stays
+/// under four fifths of the budget ([`placement_cap`]). Copies are made as
+/// the world loads, before its textures and targets are on the card: the
+/// fifth is theirs.
+/// With no figures, it may. What was allowed since the frame's look is
+/// counted with the use: a load makes many copies between two looks.
+pub(crate) fn may_place(bytes: u64) -> bool {
     let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut look);
-    let Some(f) = look.figures else { return placement == Placement::Initial };
-    let room = match placement {
-        Placement::Recovery(frame) => {
-            if frame != look.frame || RECOVERY_FRAME.load(Relaxed) != frame {
-                return false;
-            }
-            recovery_room_since(f, look.placed, upscaler_on())
-        }
-        Placement::Initial | Placement::Promotion => placement_room_since(f, look.placed, upscaler_on()),
-    };
-    if bytes > room {
+    let Some(f) = look.figures else { return true };
+    if bytes > placement_room_since(f, look.placed, upscaler_on()) {
         return false;
     }
     look.placed += bytes;
@@ -597,102 +603,10 @@ fn upscaler_on() -> bool {
     crate::rr::ready() || crate::dlssfg::generated_each() > 0
 }
 
-// Once the card has actually crossed its target, allow a slow, bounded
-// return of frequently bound read-only copies after sustained headroom.
-// The pressure level can stay elevated for hundreds of frames after a
-// scene change, so use current samples rather than the delayed level.
-const RECOVERY_CALM: u32 = 90;
-static RECOVERY_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
-
-// The background sweeps and the mip store must never take the pressure lock.
-// Only the frame thread writes this flag. A transient spike must not evict a
-// useful cache, and a single quieter frame must not allow instant refilling.
-static RELIEF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub(crate) fn relief_active() -> bool {
-    RELIEF.load(Relaxed)
-}
-
-struct Relief {
-    active: bool,
-    since: Option<u64>,
-}
-
-impl Relief {
-    const NEW: Self = Self { active: false, since: None };
-
-    fn update(&mut self, now_ms: u64, card: Option<Figures>) -> bool {
-        let condition = card.is_some_and(|f| {
-            if f.budget == 0 {
-                return false;
-            }
-            if self.active {
-                f.used <= f.target().saturating_sub(128 << 20)
-            } else {
-                f.used > f.budget
-            }
-        });
-        if !condition {
-            self.since = None;
-            return false;
-        }
-        let delay_ms = if self.active { 3000 } else { 2000 };
-        let start = *self.since.get_or_insert(now_ms);
-        if now_ms.saturating_sub(start) < delay_ms {
-            return false;
-        }
-        self.active = !self.active;
-        self.since = None;
-        true
-    }
-}
-
-struct Recovery {
-    relief: Relief,
-    armed: bool,
-    last: u64,
-    calm: u32,
-}
-
-impl Recovery {
-    const NEW: Self = Self { armed: false, last: 0, calm: 0, relief: Relief::NEW };
-
-    fn sample(&mut self, frame: u64, card: Option<Figures>, pool_calm: bool) -> bool {
-        self.armed |= card.is_some_and(|f| f.budget != 0 && f.used > f.target());
-        if self.last.checked_add(1) != Some(frame) {
-            self.calm = 0;
-        }
-        self.last = frame;
-        if !self.armed || !pool_calm || card.is_none_or(|f| f.used >= recovery_cap(f, f.budget < SHARE_UNDER && upscaler_on())) {
-            self.calm = 0;
-            return false;
-        }
-        self.calm = self.calm.saturating_add(1);
-        self.calm >= RECOVERY_CALM
-    }
-}
-
-fn recovery_cap(f: Figures, upscaler: bool) -> u64 {
-    let spare = (f.reserve() / 3).max(192 << 20);
-    let extra = if upscaler && f.budget < SHARE_UNDER { UPSCALER_ROOM } else { 0 };
-    f.target().saturating_sub(spare + extra)
-}
-
-fn recovery_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
-    recovery_cap(f, upscaler).saturating_sub(f.used.saturating_add(placed))
-}
-
-/// Recheck the budget when constructing each replacement too.
-fn placement_room() -> (u64, bool) {
+fn placement_room() -> u64 {
     let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut look);
-    let Some(f) = look.figures else { return (0, false) };
-    let upscaler = upscaler_on();
-    let regular = placement_room_since(f, look.placed, upscaler);
-    if regular >= crate::shadow::CARD_LEAST || RECOVERY_FRAME.load(Relaxed) != look.frame {
-        return (regular, false);
-    }
-    (recovery_room_since(f, look.placed, upscaler), true)
+    look.figures.map_or(0, |f| placement_room_since(f, look.placed, upscaler_on()))
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -823,91 +737,6 @@ mod tests {
     const EIGHT_GB_BUDGET: u64 = 71 * GIB / 10;
 
     #[test]
-    fn relief_ignores_spikes_and_needs_stable_headroom() {
-        let mut state = Relief::NEW;
-        let over = Figures { budget: 10939 << 20, system: 10939 << 20, used: 11659 << 20 };
-        let enough = Figures { used: 10220 << 20, ..over };
-        assert!(!state.update(0, Some(over)));
-        assert!(!state.update(1999, Some(over)));
-        assert!(!state.update(2000, None));
-        assert!(!state.update(2001, Some(over)));
-        assert!(state.update(4001, Some(over)));
-        assert!(state.active);
-        assert!(!state.update(4002, Some(enough)));
-        assert!(!state.update(7000, Some(Figures { used: over.target(), ..over })));
-        assert!(!state.update(7001, Some(enough)));
-        assert!(!state.update(10000, Some(enough)));
-        assert!(state.update(10001, Some(enough)));
-        assert!(!state.active);
-    }
-
-    #[test]
-    fn eight_hours_of_repeated_pressure_at_thirty_ticks_per_second() {
-        let mut state = Recovery::NEW;
-        let mut transitions = 0;
-        let mut recovered = 0;
-        // Each minute has a loading spike, a sustained overrun, a near-full
-        // period, then room again. Exercise logic only, without a GPU.
-        for frame in 0..8 * 3600 * 30_u64 {
-            let phase = frame % 1800;
-            let used = match phase {
-                0..30 | 300..900 => 12143,
-                900..1200 => 10815,
-                _ => 10220,
-            };
-            let f = Figures { budget: 10939 << 20, system: 10939 << 20, used: used << 20 };
-            let ready = state.sample(frame, Some(f), true);
-            if state.relief.update(frame * 1000 / 30, Some(f)) {
-                transitions += 1;
-            }
-            if phase == 899 {
-                assert!(state.relief.active);
-                assert!(!ready);
-            }
-            if phase == 1799 && ready && !state.relief.active {
-                recovered += 1;
-            }
-        }
-        assert_eq!(transitions, 2 * 480);
-        assert_eq!(recovered, 480);
-    }
-
-    #[test]
-    fn recovery_needs_pressure_then_consecutive_spare_frames() {
-        let mut recovery = Recovery::NEW;
-        let low = Figures { budget: 10939 << 20, system: 10939 << 20, used: 10220 << 20 };
-        let high = Figures { used: 12143 << 20, ..low };
-        for frame in 1..=100 {
-            assert!(!recovery.sample(frame, Some(low), true));
-        }
-        assert!(!recovery.sample(101, Some(high), true));
-        for frame in 102..191 {
-            assert!(!recovery.sample(frame, Some(low), true));
-        }
-        assert!(recovery.sample(191, Some(low), true));
-        assert!(!recovery.sample(192, Some(low), false));
-        assert!(!recovery.sample(193, Some(low), true));
-        assert!(!recovery.sample(195, Some(low), true));
-        assert_eq!(recovery.calm, 1);
-        assert!(!recovery.sample(196, None, true));
-        assert_eq!(recovery.calm, 0);
-    }
-
-    #[test]
-    fn recovery_leaves_headroom_and_respects_lower_launch_limit() {
-        let f = Figures { budget: 10939 << 20, system: 10939 << 20, used: 10220 << 20 };
-        assert_eq!(placement_room_since(f, 0, false), 0);
-        let room = recovery_room_since(f, 0, false);
-        assert!(room > 0);
-        assert!(room + f.used + (512 << 20) <= f.budget);
-        assert_eq!(recovery_room_since(f, room, false), 0);
-        assert_eq!(recovery_room_since(Figures { budget: 10000 << 20, ..f }, 0, false), 0);
-        assert_eq!(recovery_room_since(Figures { used: 12143 << 20, ..f }, 0, false), 0);
-        let small = Figures { budget: EIGHT_GB_BUDGET, ..f };
-        assert_eq!(recovery_cap(small, false) - recovery_cap(small, true), UPSCALER_ROOM);
-    }
-
-    #[test]
     fn an_eight_gb_card_keeps_room_for_the_upscaler_and_frame_generation() {
         let plain = placement_cap(EIGHT_GB_BUDGET, false);
         let upscaled = placement_cap(EIGHT_GB_BUDGET, true);
@@ -983,6 +812,34 @@ mod tests {
         // The card past its target presses as refusals do.
         let mut q = Pressure::default();
         assert_eq!(run(&mut q, Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: false }, RAISE_FRAMES), [1]);
+    }
+
+    #[test]
+    fn a_paging_stall_sheds_only_with_the_switch_on_and_the_card_at_its_target() {
+        let card = |used: u64| Some(Figures { budget: 8 << 30, system: 8 << 30, used });
+        let target = card(0).unwrap().target();
+        assert!(sheds_for_stall(true, true, card(target)));
+        assert!(sheds_for_stall(true, true, card(8 << 30)));
+        assert!(!sheds_for_stall(true, true, card(target - 1)), "a card with room");
+        assert!(!sheds_for_stall(true, false, card(8 << 30)), "LARP_PAGING_SHED=0");
+        assert!(!sheds_for_stall(false, true, card(8 << 30)), "no new stall");
+        assert!(!sheds_for_stall(true, true, None), "no figures");
+    }
+
+    #[test]
+    fn a_paging_stall_raises_the_pressure_at_once() {
+        // As `pressure_tick` steps it: a stall counts as over the budget.
+        const STALLED: Sample = Sample { refused: 0, pool_milli: 500, card_over: true, card_over_budget: true };
+        let mut p = Pressure::default();
+        p.paging_stalled();
+        assert_eq!(run(&mut p, STALLED, 1), [1], "the first frame after the stall, not the eighth");
+        // Each later stall raises again at once, up to the most.
+        for level in 2..=MOST_PRESSURE {
+            p.paging_stalled();
+            assert_eq!(run(&mut p, STALLED, 1), [level]);
+        }
+        p.paging_stalled();
+        assert!(run(&mut p, STALLED, 1).is_empty(), "held at the most");
     }
 
     #[test]

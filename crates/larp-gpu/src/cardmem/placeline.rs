@@ -8,13 +8,6 @@ use crate::askwhy::Who;
 use crate::shadow::Shadow;
 
 const PER_FRAME: u64 = 64 << 20;
-// Limit discretionary transfers on the submission thread. Repeated
-// sightings distinguish actively used copies from one-off scene loads.
-const RECOVERY_BYTES: u64 = 8 << 20;
-const RECOVERY_INTERVAL: u64 = 8;
-const HOT_FRAMES: u8 = 6;
-pub(super) static PROMOTED: AtomicU64 = AtomicU64::new(0);
-pub(super) static RECOVERED: AtomicU64 = AtomicU64::new(0);
 const UNTRACKED: u64 = 0;
 const SPILLED: u64 = 1;
 const INELIGIBLE: u64 = u64::MAX;
@@ -72,27 +65,14 @@ impl Mark {
     }
 }
 
-struct Spill {
-    copy: Weak<Shadow>,
-    consecutive: u8,
-}
-
-static SPILLS: Mutex<Vec<Spill>> = Mutex::new(Vec::new());
-
-fn move_allowance(frame: u64, available: u64, recovery: bool) -> u64 {
-    if !recovery {
-        return available.min(PER_FRAME);
-    }
-    if frame % RECOVERY_INTERVAL == 0 { available.min(RECOVERY_BYTES) } else { 0 }
-}
+static SPILLS: Mutex<Vec<Weak<Shadow>>> = Mutex::new(Vec::new());
 
 /// Called after a shadow is stored, with neither shadow table locked.
 pub(crate) fn note(copy: &Arc<Shadow>) {
     // A recording thread may already have bound the copy after the table
     // was unlocked. Its frame stamp still identifies an eligible spill.
     if copy.place.eligible() {
-        let spill = Spill { copy: Arc::downgrade(copy), consecutive: 0 };
-        SPILLS.lock().unwrap_or_else(|e| e.into_inner()).push(spill);
+        SPILLS.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(copy));
     }
 }
 
@@ -103,32 +83,21 @@ pub(crate) fn mover() {
     }
     static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
     let frame = crate::frame::current();
-    let previous = LAST.swap(frame, Relaxed);
-    if previous == frame {
+    if LAST.swap(frame, Relaxed) == frame {
         return;
     }
 
-    let (available, recovery) = super::placement_room();
-    let placement = if recovery { super::Placement::Recovery(frame) } else { super::Placement::Promotion };
-    let mut room = move_allowance(frame, available, recovery);
     let candidates: Vec<_> = {
         let mut spills = SPILLS.lock().unwrap_or_else(|e| e.into_inner());
         let mut candidates = Vec::new();
-        spills.retain_mut(|spill| {
-            let Some(copy) = spill.copy.upgrade() else { return false };
-            if !copy.place.recent(frame) {
-                spill.consecutive = 0;
-                return copy.place.eligible();
-            }
-            spill.consecutive = if previous.checked_add(1) == Some(frame) {
-                spill.consecutive.saturating_add(1)
-            } else {
-                1
-            };
-            if room != 0 && (!recovery || spill.consecutive >= HOT_FRAMES) {
+        spills.retain(|weak| {
+            let Some(copy) = weak.upgrade() else { return false };
+            if copy.place.recent(frame) {
                 candidates.push(copy);
+                true
+            } else {
+                copy.place.eligible()
             }
-            true
         });
         candidates
     };
@@ -136,6 +105,7 @@ pub(crate) fn mover() {
         return;
     }
 
+    let mut room = super::placement_room().min(PER_FRAME);
     let mut moved = 0;
     for copy in candidates {
         if room == 0 {
@@ -149,32 +119,19 @@ pub(crate) fn mover() {
         {
             continue;
         }
-        if crate::shadow::place_move(&copy, bytes, frame, placement) {
+        if crate::shadow::place_move(&copy, bytes, frame) {
             room -= bytes;
             moved += bytes;
         }
     }
     if moved != 0 {
-        PROMOTED.fetch_add(moved, Relaxed);
-        if recovery {
-            RECOVERED.fetch_add(moved, Relaxed);
-        }
-        tracing::debug!(frame, recovery, mib = (moved as f64) / ((1 << 20) as f64), "card memory: promoted read-only shadows");
+        tracing::debug!(frame, mib = (moved as f64) / ((1 << 20) as f64), "card memory: promoted read-only shadows");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn recovery_throttles_moves_and_never_exceeds_available_room() {
-        assert_eq!(move_allowance(7, 128 << 20, false), PER_FRAME);
-        assert_eq!(move_allowance(7, 128 << 20, true), 0);
-        assert_eq!(move_allowance(8, 128 << 20, true), 8 << 20);
-        assert_eq!(move_allowance(8, 2 << 20, true), 2 << 20);
-        assert_eq!(move_allowance(16, 0, true), 0);
-    }
 
     #[test]
     fn only_recent_read_only_bindings_are_candidates() {

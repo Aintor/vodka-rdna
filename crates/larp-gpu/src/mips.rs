@@ -1969,13 +1969,7 @@ impl Store {
             self.trim_to_limit(frame);
             return;
         };
-        // Evict only unreferenced entries. D3D12 commands still own their
-        // resources until retirement, even during emergency cleanup.
-        self.limit = if crate::cardmem::relief_active() {
-            0
-        } else {
-            kept_limit(f.target(), kept_cap())
-        };
+        self.limit = kept_limit(f.target(), kept_cap());
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -2265,11 +2259,6 @@ fn compact(m: &mut Mips, sparse: &[u64]) -> bool {
             break;
         }
         let Some(old) = g.hosted.made() else { continue };
-        // Check the next allocation before moving it. A last large texture
-        // would otherwise exceed the per-frame copy budget.
-        if g.hosted.bytes().is_none_or(|size| size > COMPACT_MOST_BYTES - bytes) {
-            continue;
-        }
         let Some(count) = single_plane_subresources(g.hosted.desc()) else { continue };
         let Some((texture, size)) = crate::texheap::relocate(host, old) else {
             refused += 1;
