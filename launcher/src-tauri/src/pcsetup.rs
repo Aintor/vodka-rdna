@@ -511,7 +511,7 @@ pub fn resolve_shader_replace_dir(config: &Config, root: &Path) -> Option<PathBu
     dir.is_dir().then_some(dir)
 }
 
-/// Audits `dir` for foreign shader-pack files (e.g. Victory/ReVictory or LarpCity packs
+/// Audits `dir` for foreign shader-pack files (e.g. Victory or LarpCity packs
 /// mixed into VODKA's `shader-replace/`).
 pub fn audit_shader_replace(dir: &Path) -> ShaderPackAudit {
     let mut audit = ShaderPackAudit::default();
@@ -576,7 +576,7 @@ fn check_shader_replace(config: &Config, root: &Path) -> Check {
         let n = audit.foreign_files.len();
         let detail = if audit.has_victory_marker {
             format!(
-                "Found {n} foreign file(s) in shader-replace (Victory / ReVictory shader pack detected via .shader-pack-version). Foreign shader packs use a different layout and cause missing pipelines / a black 3D world."
+                "Found {n} foreign file(s) in shader-replace (Victory shader pack detected via .shader-pack-version). Foreign shader packs use a different layout and cause missing pipelines / a black 3D world."
             )
         } else if audit.foreign_dxil > 0 {
             format!(

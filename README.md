@@ -70,7 +70,7 @@ No frame took longer than 30 ms in any round. These figures are not comparable w
 VODKA never checked for an AMD card, so none of the workarounds larp's AMD builds carry were in it, and one of its own changes crashed AMD's driver.
 
 - **The shader-compile crash** (`amdxc64.dll+0xe8f875`, every start). VODKA v0.4.7 gave every loaded view's size query a handle of its own. AMD's compiler crashed on three ray tracing resolve shaders built that way. Now only a buffer's size query gets one, as larp has it.
-- **AMD workarounds, on when the card is AMD's** (from larp's AMD builds and [ReVictory-RDNA3](https://github.com/VGLALALA/ReVictory-RDNA3)):
+- **AMD workarounds, on when the card is AMD's** (from larp's AMD builds):
   - fences before the ray tracing structure builder's atomics (`LARP_BVH_FENCES`);
   - uniform descriptor indices read from the first lane in pixel shaders (`LARP_HEAP_FIRST_LANE`);
   - coherent UAVs across group barriers (`LARP_COHERENT_VIEWS`);
@@ -296,7 +296,7 @@ For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `
 vodka-rdna is licensed under **GPL-3.0-or-later**, as VODKA is. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
 
 - **VODKA**, by skuza and contributors, is what this fork is: everything here but the AMD changes above is theirs. [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
-- **larpcity/larp**'s AMD builds, **iceboerg00/larp-amd** and **ReVictory-RDNA3** provided the AMD workarounds ported here. [larpcity/larp](https://github.com/larpcity/larp), [ReVictory-RDNA3](https://github.com/VGLALALA/ReVictory-RDNA3).
+- **larpcity/larp**'s AMD builds and **iceboerg00/larp-amd** provided the AMD workarounds ported here. [larpcity/larp](https://github.com/larpcity/larp).
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
 - **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).
 - **Darner**, by TrustNo1 and contributors, provided mouse and keyboard bindings, 1:1 mouse look, map and menu hooks, and post-processing shader/hook strips (`depth_of_field`, `vignette`, `aim_vignette`, `dark_edges`, originally by way of VIda and ZiZc3's VI-Patch) ported from `v2026.12.04.01`. Darner also provided the benchmark baseline.

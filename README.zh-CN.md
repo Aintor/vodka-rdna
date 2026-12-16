@@ -69,7 +69,7 @@
 VODKA 从不检查显卡是不是 AMD，所以 larp 的 AMD 版本里那些兼容措施它都没有；而且它自己的一处改动会让 AMD 驱动崩溃。
 
 - **着色器编译崩溃**（`amdxc64.dll+0xe8f875`，每次启动都会发生）。VODKA v0.4.7 让每个已加载视图的尺寸查询都使用单独的句柄，AMD 的编译器在这样生成的三个光线追踪解析着色器上崩溃。现在只有缓冲区的尺寸查询使用单独句柄，和 larp 的做法一致。
-- **AMD 兼容措施，检测到 AMD 显卡时自动开启**（来自 larp 的 AMD 版本和 [ReVictory-RDNA3](https://github.com/VGLALALA/ReVictory-RDNA3)）：
+- **AMD 兼容措施，检测到 AMD 显卡时自动开启**（来自 larp 的 AMD 版本）：
   - 光线追踪结构构建器的原子操作前加内存栅栏（`LARP_BVH_FENCES`）；
   - 像素着色器里的统一描述符索引从第一条 lane 读取（`LARP_HEAP_FIRST_LANE`）；
   - 跨组屏障的 UAV 设为全局一致（`LARP_COHERENT_VIEWS`）；
@@ -99,4 +99,4 @@ VODKA 自带的功能说明（超宽屏、键鼠操作、后期特效开关、Mo
 vodka-rdna 和 VODKA 一样，使用 **GPL-3.0-or-later** 许可证。
 
 - **VODKA**（skuza 及贡献者）是本分支的基础：除了上面的 AMD 改动，其余全部来自他们。[skuza-oss/vodka](https://github.com/skuza-oss/vodka)
-- AMD 兼容措施移植自 **larpcity/larp** 的 AMD 版本、**iceboerg00/larp-amd** 和 **ReVictory-RDNA3**。
+- AMD 兼容措施移植自 **larpcity/larp** 的 AMD 版本和 **iceboerg00/larp-amd**。

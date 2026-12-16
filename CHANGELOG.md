@@ -136,7 +136,7 @@ The release build of 1.4.1-pre.4: the same code, with the launcher at version 1.
 - **No dark outlines above trees** (larp PR #3535; on for AMD except RX 6000).
 - **Frame generation**: no more 5 fps lock (Anti-Lag 2 pauses while frame generation runs); no crash in AMD's frame generation library after a GPU reset.
 - **Ultrawide**: 5120x1440, 3840x1600, 3440x1440 and 2560x1080 in the Resolution list; the Ultrawide toggle no longer crashes at start.
-- AMD stability fixes from ReVictory-RDNA3 (sparse unmaps after copies, barrier scopes, ray-tracing index sizes). Contributions: FSR FG version choice (#6), even frame pacing (#7), RT dispatch guard (#8), all opt-in.
+- AMD stability fixes (sparse unmaps after copies, barrier scopes, ray-tracing index sizes). Contributions: FSR FG version choice (#6), even frame pacing (#7), RT dispatch guard (#8), all opt-in.
 
 ## 1.1.0 — AMD Anti-Lag 2
 
