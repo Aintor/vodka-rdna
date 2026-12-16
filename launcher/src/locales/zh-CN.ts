@@ -607,7 +607,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Ultrawide": "超宽屏",
   "Universal FSR": "通用 FSR",
   "Vehicles & Aircraft": "载具与飞行器",
-  "Vice City Pack": "罪恶城内容包",
+  "Add-on Pack": "附加内容包",
   "View": "视图键",
   "VODKA Core (vodka.exe)": "VODKA 核心（vodka.exe）",
   "Walk backward or brake/reverse vehicles.": "步行后退，或驾驶载具刹车及倒车。",

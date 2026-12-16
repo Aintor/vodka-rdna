@@ -156,7 +156,7 @@ fn sync_latest_og_shaders(config: &Config, root: &Path, output: &mut Output) -> 
 }
 
 /// Warns in the launcher console before Play / Prepare Shaders when foreign
-/// files (such as Victory/ReVictory or LarpCity shader packs) are mixed into
+/// files (such as Victory or LarpCity shader packs) are mixed into
 /// VODKA's `shader-replace/` folder.
 fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     let Some(dir) = crate::pcsetup::resolve_shader_replace_dir(config, root) else {
@@ -167,7 +167,7 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
         return;
     }
     let marker = if audit.has_victory_marker {
-        " (Victory / ReVictory shader pack detected)"
+        " (Victory shader pack detected)"
     } else {
         ""
     };
@@ -564,7 +564,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     let owned = [
         (launch.ultimate_edition, "9PN4LLBR8RCH"),
-        (launch.vice_city_pack, "9PLVSSH8849X"),
+        (launch.add_on_pack, "9PLVSSH8849X"),
     ]
     .into_iter()
     .filter_map(|(owned, id)| owned.then_some(id))
