@@ -1204,10 +1204,31 @@ pub fn feed_watchdog_at(at: usize) {
     make::feed_watchdog_at(at);
 }
 
-/// Whether the title is kept at its menu while its pipelines are made
-/// (`make::holding_input`).
+static PHASE_WAIT_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn render_phase_wait_installed() {
+    PHASE_WAIT_INSTALLED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+fn gate_menu_input(startup: bool, phase_wait_installed: bool) -> bool {
+    startup && !phase_wait_installed
+}
+
 pub fn holding_input() -> bool {
-    make::holding_input()
+    gate_menu_input(make::startup_active(), PHASE_WAIT_INSTALLED.load(std::sync::atomic::Ordering::Acquire))
+}
+
+pub(crate) fn startup_active() -> bool {
+    make::startup_active()
+}
+
+#[test]
+fn only_a_working_render_phase_barrier_allows_input_during_startup() {
+    assert!(gate_menu_input(true, false));
+    assert!(!gate_menu_input(true, true));
+    for installed in [false, true] {
+        assert!(!gate_menu_input(false, installed));
+    }
 }
 
 /// Holds the calling title thread until every queued pipeline is made
