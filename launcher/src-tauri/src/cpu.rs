@@ -8,6 +8,10 @@
 //! never gets it, and neither does a Zen 5 whose AVX-512 state Windows leaves
 //! off. Its pipeline cache is its own (blobs are named by the program's
 //! hash), so preparing and playing go through the same choice.
+//!
+//! It is started only when it is the same release as `vodka.exe` (the build
+//! ID `scripts/build-release.ps1` puts in both): a newer `vodka.exe` copied in
+//! by hand is never passed over for an older Zen 5 build left beside it.
 
 use std::path::{Path, PathBuf};
 
@@ -17,8 +21,9 @@ pub const GENERAL: &str = "vodka.exe";
 pub const ZEN5: &str = "vodka-znver5.exe";
 
 /// The program to start for the configured `vodka.exe`: its Zen 5 sibling when
-/// `optimized` is on, this CPU runs it and the file is there, else `configured`.
-/// A configured path to some other file name (a test build) is kept as it is.
+/// `optimized` is on, this CPU runs it and the file is there with the same
+/// release build ID, else `configured`. A configured path to some other file
+/// name (a test build) is kept as it is.
 pub fn game_exe(configured: &Path, optimized: bool) -> PathBuf {
     pick(configured, optimized, runs_zen5())
 }
@@ -35,7 +40,46 @@ fn pick(configured: &Path, optimized: bool, zen5: bool) -> PathBuf {
         return configured.to_path_buf();
     }
     let sibling = configured.with_file_name(ZEN5);
-    if sibling.is_file() { sibling } else { configured.to_path_buf() }
+    if sibling.is_file() && same_release(configured, &sibling) {
+        sibling
+    } else {
+        configured.to_path_buf()
+    }
+}
+
+/// Whether both programs carry the same release build ID. A development build
+/// (`dev`) or an unreadable file never matches.
+fn same_release(a: &Path, b: &Path) -> bool {
+    matches!((build_id(a), build_id(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// The one release build ID (`VODKA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`)
+/// in a program's bytes, as `scripts/build-release.ps1` checks it: `None`
+/// without one, or with two different ones.
+pub fn build_id(path: &Path) -> Option<String> {
+    const TAG: &[u8] = b"VODKA-BUILD-ID:";
+    const LEN: usize = 12 + 1 + 14;
+    let bytes = std::fs::read(path).ok()?;
+    let mut found: Option<&[u8]> = None;
+    let mut rest = bytes.as_slice();
+    while let Some(at) = rest.windows(TAG.len()).position(|w| w == TAG) {
+        let tail = &rest[at + TAG.len()..];
+        rest = tail;
+        let Some(id) = tail.get(..LEN).filter(|_| tail.get(LEN) == Some(&b';')) else {
+            continue;
+        };
+        let valid = id[..12].iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+            && id[12] == b'-'
+            && id[13..].iter().all(u8::is_ascii_digit);
+        if !valid {
+            continue;
+        }
+        match found {
+            Some(seen) if seen != id => return None,
+            _ => found = Some(id),
+        }
+    }
+    found.map(|id| String::from_utf8_lossy(id).into_owned())
 }
 
 /// Whether this CPU is an AMD Zen 5 (family 1Ah) or later with everything the
@@ -97,15 +141,42 @@ fn zen5_features() -> bool {
 mod tests {
     use super::*;
 
+    /// A stand-in program carrying build ID `id` among other bytes.
+    fn program(id: &str) -> Vec<u8> {
+        format!("MZ...VODKA-BUILD-ID:;...VODKA-BUILD-ID:{id};...").into_bytes()
+    }
+
+    const RELEASE: &str = "efdfc36ffa71-20261216185600";
+    const OLDER: &str = "706416a850fd-20261215213743";
+
+    #[test]
+    fn reads_the_one_release_build_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join(GENERAL);
+        std::fs::write(&exe, program(RELEASE)).unwrap();
+        assert_eq!(build_id(&exe).as_deref(), Some(RELEASE));
+        std::fs::write(&exe, program("dev")).unwrap();
+        assert_eq!(build_id(&exe), None, "a development build has none");
+        let mut two = program(RELEASE);
+        two.extend(program(OLDER));
+        std::fs::write(&exe, two).unwrap();
+        assert_eq!(build_id(&exe), None, "two different ids");
+        assert_eq!(build_id(&dir.path().join("missing.exe")), None);
+    }
+
     #[test]
     fn picks_the_zen5_sibling_only_when_all_hold() {
         let dir = tempfile::tempdir().unwrap();
         let general = dir.path().join(GENERAL);
-        std::fs::write(&general, b"").unwrap();
+        std::fs::write(&general, program(RELEASE)).unwrap();
         // No sibling yet: always the general build.
         assert_eq!(pick(&general, true, true), general);
         let zen5 = dir.path().join(ZEN5);
-        std::fs::write(&zen5, b"").unwrap();
+        std::fs::write(&zen5, program(OLDER)).unwrap();
+        assert_eq!(pick(&general, true, true), general, "an older Zen 5 build beside a newer vodka.exe");
+        std::fs::write(&zen5, program("dev")).unwrap();
+        assert_eq!(pick(&general, true, true), general, "a development build");
+        std::fs::write(&zen5, program(RELEASE)).unwrap();
         assert_eq!(pick(&general, true, true), zen5);
         assert_eq!(pick(&general, false, true), general, "turned off in Settings");
         assert_eq!(pick(&general, true, false), general, "a CPU without Zen 5's instructions");

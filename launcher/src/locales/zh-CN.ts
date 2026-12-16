@@ -885,6 +885,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Hardware-accelerated GPU scheduling turned on. Restart Windows to apply it.": "已启用硬件加速 GPU 调度。请重启 Windows 以生效。",
   "NVIDIA shader cache profile applied.": "已应用 NVIDIA 着色器缓存配置。",
   "vodka.exe now runs on the High performance GPU.": "vodka.exe 现已配置为使用高性能 GPU。",
+  "vodka.exe and vodka-znver5.exe now run on the High performance GPU.": "vodka.exe 和 vodka-znver5.exe 现已配置为使用高性能 GPU。",
   "The change was not made (administrator approval canceled or failed).": "未应用更改：管理员授权已取消或失败。",
   "The NVIDIA profile was not applied (administrator approval canceled or failed).": "未应用 NVIDIA 配置：管理员授权已取消或失败。",
   "Windows refused the GPU preference.": "Windows 拒绝了 GPU 偏好设置。",

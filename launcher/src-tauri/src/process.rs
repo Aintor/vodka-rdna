@@ -892,7 +892,8 @@ impl Runner {
             output.note(format!(
                 "{} • {}",
                 kind.label(),
-                config.paths.larp_exe.display()
+                // (the program prepare_command starts: the Zen 5 build when it runs here)
+                crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized).display()
             ));
             if config.launch.diagnostic_mode {
                 output.note("Diagnostic Mode ON: LARP_LOG=info,larp=debug, LARP_D3D12_DRED=1, LARP_D3D12_DEBUG=1, LARP_STALL_S=10, RUST_BACKTRACE=full, minidumps enabled (expect lower FPS).");

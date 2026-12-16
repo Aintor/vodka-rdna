@@ -1109,6 +1109,7 @@ pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<Stri
             if zen5.is_file() {
                 programs.push(zen5);
             }
+            let both = programs.len() > 1;
             for program in programs {
                 let status = command("reg.exe")
                     .args(["add", GPU_PREFS_KEY, "/v", &program.to_string_lossy(), "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"])
@@ -1117,7 +1118,12 @@ pub fn apply(id: &str, config: &Config, root: &Path, base: &Path) -> Result<Stri
                     bail!("Windows refused the GPU preference.");
                 }
             }
-            Ok("vodka.exe now runs on the High performance GPU.".into())
+            Ok(if both {
+                "vodka.exe and vodka-znver5.exe now run on the High performance GPU."
+            } else {
+                "vodka.exe now runs on the High performance GPU."
+            }
+            .into())
         }
         "defender" => {
             let targets = defender_target_paths(&config.paths.cache_dir, facts().vendor == 0x1002);
