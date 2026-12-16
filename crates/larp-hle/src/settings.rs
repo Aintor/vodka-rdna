@@ -62,6 +62,14 @@ struct Opt {
 }
 
 impl Opt {
+    // Install saved and live caps through the same path. A return to "title"
+    // removes the persistent cap even if the title currently requests 30 fps.
+    fn sync_fps_cap(&self) {
+        if self.def.key == "frame_rate" {
+            larp_gpu::frame::set_fps_cap(self.written().map(|v| v.round() as u32));
+        }
+    }
+
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
         self.env
@@ -510,6 +518,7 @@ pub fn load(path: PathBuf) {
     }
     for o in &mut opts {
         o.running = o.wanted;
+        o.sync_fps_cap();
         ours(o.def.target, o.written());
     }
     let set: Vec<String> = opts
@@ -1168,6 +1177,7 @@ pub unsafe fn asking(manager: usize) {
             continue;
         };
         o.running = pick;
+        o.sync_fps_cap();
         if o.def.target == Target::DrawScale {
             recalc_draw_scale = true;
             given.push(format!(
