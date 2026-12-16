@@ -1,8 +1,49 @@
 # Changelog
 
-## Unreleased
+## 1.4.2-pre.1 — Zen 5 build, cache-v06 packfiles, VRAM paging-stall guards, menu input during startup compile, Photo Mode screenshots
 
-- **Bounded GPU constant buffer pool:** Start small constant copies in 256 KiB slabs and share unused slabs across command lists. Lists return slabs once their GPU work is finished and their recording is discarded, with at most 32 MiB retained in the shared pool. Adapted from [VODKA v0.7.2](https://github.com/skuza-oss/vodka/commit/60e4ffd275b137d62f52967b6cead63df72a98d3).
+Everything merged into main after 1.4.1.
+
+- **Zen 5 build (#207)**: the release now carries `vodka-znver5.exe` (`-C target-cpu=znver5`, AVX-512) beside `vodka.exe` (`x86-64-v3`). The launcher starts it only on an AMD family 1Ah or later CPU that has every feature `znver5` needs, with OS support; Intel, Zen 4 and a Zen 5 with AVX-512 off get `vodka.exe`. **Settings → Advanced → Zen 5 Optimized Build** (on by default) turns it off. Shader preparation, PC Setup, the GPU preference fix and bug reports use the program Play starts. The updater stops cleanly before writing anything while either build runs.
+- **cache-v06 packfiles (#217)**: translated shaders and pipeline blobs are stored in two files per store (`shaders/shaders.{data,index}`, `blobs/blobs.{data,index}`) instead of tens of thousands of loose files, so starts no longer list or open every file and an antivirus scans far fewer. Old loose entries are taken in once by a background thread, and until that finishes a lookup still reads the loose file, so the first start after updating does not recompile. Data is synced before the index names it, a torn or damaged record is cut off or remade, and a second process (the launcher preparing shaders while the game runs) opens the packs read-only. A put never waits for a disk sync. `LARP_CACHE_PACK=0` keeps the old file-per-entry layout.
+- **VRAM paging stalls on 8–10 GB cards (#213, #214)**:
+  - Waits for a texture to be paged into VRAM now go in 50 ms beats, end on device removal, and are counted and logged as paging stalls. On a card at or past its target, a stall raises the streaming pressure at once and the next sweep releases every empty card heap (`LARP_PAGING_SHED=0` turns this off). The trim is done at frame start, outside the wait's locks.
+  - A panic in a texture read worker no longer leaves later textures waiting forever: the read is marked done with no copy, and the drain warns past 2 s.
+  - Over the card's target, fragmented streaming heaps are compacted from 192 MiB of slack (was 384 MiB) with the default 128 MiB block, and a scan that moves nothing waits eight frames before the next.
+- **Warm-start preload capped by card memory**: preloaded pipelines stop once the card's use passes six tenths of its budget; the rest load on demand. After long sessions this kept 8–12 GB cards from moving the world into system memory and losing the device (`0x887A0006`) when FSR frame generation started on a warm start. The launcher's safe-next-start marker is now taken when Play reads it, so one safe start no longer keeps frame generation off on every later start.
+- **Menu input during startup compilation (#193)**: the first menu takes controller, keyboard and mouse input while pipelines compile, when the render-phase wait is installed (the world still waits for its pipelines). Ported from VODKA v0.6.3. `LARP_MENU_INPUT_HOLD=1` restores the old hold.
+- **Bounded GPU constant buffer pool (#173)**: small constant copies start in 256 KiB slabs, and unused slabs are shared across command lists once their GPU work is finished, with at most 32 MiB kept spare. Adapted from [VODKA v0.7.2](https://github.com/skuza-oss/vodka/commit/60e4ffd275b137d62f52967b6cead63df72a98d3).
+- **Photo Mode screenshots (#175)**: taking a picture saves the next presented frame as a full-size PNG in `Pictures\VODKA Screenshots`, without the layer's overlay, instead of "Screenshot not saved". 8-bit (SDR) frames only for now.
+- **XeSS frame generation on Auto (#212)**: XeSS frame generation counts as present only when `libxess_fg.dll` and `libxell.dll` are actually in the XeSS folder, so Auto no longer picks it on a machine without the files.
+- **FSR Ray Regeneration probe (#208)**: with `LARP_RAYREGEN=1` the start loads AMD's denoiser (`amd_fidelityfx_denoiser_dx12.dll`), creates a test context and logs whether it runs on this card (RDNA 4 only). Nothing is denoised yet.
+- **Other**: the second owned add-on toggle is now "Add-on Pack" and starts off once (the old setting is not carried over); remaining game-specific names removed from the code and docs; four tests that failed on Windows dev machines fixed; CI also sweeps fork PRs for review.
+
+## 1.4.1 — RT hang fixes, 8–10 GB VRAM paging, weapon-draw stutter fix, FSR/XeSS frame generation, hardware presets, Mods/Script Hooks and Diagnostic Mode
+
+The release build of 1.4.1-pre.4: the same code, with the launcher at version 1.4.1. It brings together everything in 1.4.1-pre.1 to 1.4.1-pre.4 below:
+
+- **Ray tracing**: no more random RT page-fault hangs (`0x887A0006`) or first-frame AMD RT build hangs; warm-start Frame 0 `STATUS_NO_MEMORY` crashes are guarded by a low-4 GiB address reservation (pre.1).
+- **8–10 GB cards**: texture streaming can shed more VRAM when over the OS budget, and slab and idle heaps are trimmed sooner, so over-budget slideshows and multi-second hitches recover (pre.1).
+- **RDNA 2/3 shader and upscaler fixes**, FSR frame generation HUD-less 4-frame ring, FSR/XeSS improvements, hardware-gated graphics presets, Mods & Script Hooks manager, automatic shader sync, Diagnostic Mode with crash minidumps (pre.2).
+- **No green frame after skipped intro movies**, Auto picks XeSS frame generation on AMD, FSR frame generation pauses at speed, and demand-boosted list translators (pre.3).
+- **No stutter when drawing a weapon in gunfights**, striped view locks on by default, and an optional indirect mesh guard for RX 7900 XT hangs (pre.4).
+
+## 1.4.1-pre.4 — Weapon-draw stutter fix in gunfights and an indirect mesh guard
+
+- **No more stutter when drawing a weapon in gunfights**: a burst of buffer views written at once (drawing a weapon, the start of a firefight) used to be remade one at a time under the heap pass's lock, stalling the frame. When a pass has 64 or more views to remake, helper threads (half the CPU cores, 2–6) now remake them alongside the pass's own thread. `LARP_HEAP_PASS_HELPERS=0` turns this off; a number sets the thread count. Striped view locks are now on by default (`LARP_VIEW_STRIPES=0` restores the single lock), and the change log between passes holds 32,768 entries, so a large burst no longer falls back to scanning every slot.
+- **Indirect mesh guard** (`LARP_GUARD_MESH_INDIRECT=1`, off by default): indirect mesh draws go through the GPU argument clamp first — a record over 65,535 groups runs empty, y and z are cut to 1, and the list's budget bounds the rest. For diagnosing RX 7900 XT hangs inside indirect mesh draws. Check the log for `indirect mesh guard recorded`.
+
+## 1.4.1-pre.3 — Green intro-frame fix, XeSS FG on Auto for AMD, FSR FG pause at speed, and demand-boosted translators
+
+- **Green frame after skipped intro movies**: before a Bink movie is skipped, its first frame is now decoded into the buffer, so the game no longer draws one all-zero (green) frame. Motion-blur scaling under frame generation now uses the requested multiplier, so entering the game no longer re-applies settings.
+- **Frame generation while driving**:
+  - **Auto picks XeSS on AMD**: with Frame generator on Auto, Intel XeSS frame generation is chosen when Streamline's files are absent and `libxess_fg.dll` + `libxell.dll` are in `xess\`. AMD hardware presets and One-Click Best Settings now use Auto. FSR 3.1 frame generation smears a driven vehicle's shadow and rear bumper into a trail; XeSS's does not.
+  - **FSR pauses at speed** (`LARP_FG_PAUSE_SPEED=N`, default 10 ≈ 36 km/h; `0` turns it off): above that camera speed FSR frame generation shows only the game's own frames, and resumes once the speed stays under 70% of it for 30 frames.
+  - **`LARP_FSR_FG_DEBUG=1`** draws FSR's debug view (motion vectors, optical flow, disocclusion) in place of generated frames.
+- **Fewer hitches while the game waits on list translation**:
+  - **Demand translator priority** (`LARP_THIN_PRIORITY=demand`, the new default): translator threads run at normal priority and are raised only while a game thread waits on them. `LARP_THIN_PRIORITY=above` restores the old always-above-normal behaviour; `LARP_THIN_BOOST=highest` raises one level higher.
+  - **Decompression yields to translators** (`LARP_DSTORAGE_YIELD_MS=N`, off by default, 20 at most).
+- **Sparse residency check** (`LARP_SPARSE_CHECK`, on by default): before each submit, logs a `sparse check:` error if a ray-tracing buffer block in use is not mapped, to diagnose RX 9070 XT hangs. Diagnostic only.
 
 ## 1.4.1-pre.2 — RDNA 2/3 shader & upscaler fixes, FSR FG HUD-less ring, hardware presets, Mods/Script Hooks, OG shader sync, and Diagnostic Mode
 
