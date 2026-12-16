@@ -14470,7 +14470,7 @@ impl Meter {
             self.intervals.push(dt_us);
             crate::frametimes::note((now - before).as_micros() as u64);
             let thresh = hitch_threshold_us();
-            if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::holding_input() {
+            if thresh > 0 && u64::from(dt_us) >= thresh && !crate::pipeline::startup_active() {
                 // Samples overlap across workers and nested waits. They
                 // cannot be summed or subtracted from wall-clock time.
                 tracing::warn!(
