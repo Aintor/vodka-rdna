@@ -257,6 +257,11 @@ fn demand_block(block: u64, len: u64, exact: bool, holding: bool) -> u64 {
     if exact && !holding && len == MOST { MOST } else { block }
 }
 
+fn large_retain() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_UPLOAD_LARGE_RETAIN").is_ok_and(|s| s.trim() == "1"))
+}
+
 fn space(pool: &Pool) -> upload::Space {
     let mut room = upload::Space::default();
     for h in pool.heaps.iter().flatten() {
@@ -450,6 +455,18 @@ fn trim_upload(empty: usize, since: Option<u64>, now: u64, pressure: bool) -> bo
     pressure || (empty > 2 && since.is_some_and(|t| now.saturating_sub(t) >= UPLOAD_IDLE_MS))
 }
 
+// Preserve the original first-fit order when there is no reservation.
+fn cold_spare(
+    mut cold: impl Iterator<Item = (usize, u64)>, large: usize, reserve: usize,
+) -> Option<usize> {
+    if reserve == 0 {
+        return cold.next().map(|(i, _)| i);
+    }
+    cold.filter(|&(_, size)| size <= MOST || large > reserve)
+        .min_by_key(|&(_, size)| size)
+        .map(|(i, _)| i)
+}
+
 /// Trim one cold spare per tick, or all empty uploads under memory pressure.
 /// Freeing a heap can enter the driver, so release after unlocking the table.
 pub(crate) fn second() {
@@ -475,22 +492,42 @@ pub(crate) fn second() {
     };
     let safe = !pressure && warm_room(memory, ram, commit, false);
     let warm = safe && warming;
+    let large = active && large_retain();
+    let can_hold = large && !pressure && upload::can_hold_large(memory, ram, commit);
     let block = if active { heap_size_of(Kind::Upload) } else { 0 };
     let mut retired = Vec::new();
     {
         let mut pools = pools();
         let pool = &mut pools[Kind::Upload as usize];
         let empty = pool.heaps.iter().flatten().filter(|h| h.empty()).count();
+        let reserve = if large {
+            let count = pool.flow.large_reserve(now, warming, commit, block);
+            if can_hold && empty <= UPLOAD_LIMIT { count } else { 0 }
+        } else {
+            0
+        };
         let keep = active && safe && space(pool).usable < pool.flow.target(now, block) + block;
         if (warm || keep) && empty <= UPLOAD_LIMIT {
             return;
         }
-        for slot in &mut pool.heaps {
-            if slot.as_ref().is_some_and(|h| h.empty() && trim_upload(empty, h.empty_since, now, pressure)) {
-                retired.extend(slot.take());
-                if !pressure {
-                    break;
+        if pressure {
+            for slot in &mut pool.heaps {
+                if slot.as_ref().is_some_and(Heap::empty) {
+                    retired.extend(slot.take());
                 }
+            }
+        } else {
+            let count = if reserve > 0 {
+                pool.heaps.iter().flatten().filter(|h| h.empty() && h.size > MOST).count()
+            } else {
+                0
+            };
+            let cold = pool.heaps.iter().enumerate().filter_map(|(i, slot)| {
+                let h = slot.as_ref()?;
+                (h.empty() && trim_upload(empty, h.empty_since, now, false)).then_some((i, h.size))
+            });
+            if let Some(i) = cold_spare(cold, count, reserve) {
+                retired.extend(pool.heaps[i].take());
             }
         }
     }
@@ -591,6 +628,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let ahead = if active {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
+        pool.flow.missed();
         after_take(pool, len, block)
     } else {
         one && kind == Kind::Upload && len >= MOST / 2 && heap_size_of(kind) - len < 2 * MOST
@@ -961,6 +999,16 @@ mod tests {
                 assert!(expected >= len);
             }
         }
+    }
+
+    #[test]
+    fn large_spares_only_change_the_choice_when_enabled() {
+        let cold = [(7, HEAP), (9, SMALL_CARD_HEAP), (11, MOST)];
+        assert_eq!(cold_spare(cold.into_iter(), 2, 0), Some(7));
+        assert_eq!(cold_spare(cold.into_iter(), 2, 2), Some(11));
+        assert_eq!(cold_spare(cold[..2].iter().copied(), 2, 2), None);
+        assert_eq!(cold_spare(cold[..2].iter().copied(), 3, 2), Some(9));
+        assert_eq!(cold_spare(cold[..2].iter().copied(), 3, 3), None);
     }
 
     #[test]

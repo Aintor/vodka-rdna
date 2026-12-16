@@ -6,6 +6,18 @@ const WINDOW_MS: u64 = 125;
 const CHECK_BYTES: u64 = 4 << 20;
 const BASE: u64 = MOST * 2;
 
+// Holding a spare has a lower commit threshold than growing the pool.
+const LARGE_COMMIT_FLOOR: u64 = 1 << 30;
+const BURST_HOLD_MS: u64 = 30_000;
+
+pub(super) fn can_hold_large(
+    memory: Option<[u64; 4]>, ram: Option<u64>, commit: Option<u64>,
+) -> bool {
+    memory.is_some_and(|[_, _, budget, used]| budget > 0 && used <= budget / 4 * 3)
+        && ram.is_some_and(|n| n >= HEADROOM)
+        && commit.is_some_and(|n| n >= LARGE_COMMIT_FLOOR)
+}
+
 #[derive(Default)]
 pub(super) struct Flow {
     epoch: u64,
@@ -13,12 +25,32 @@ pub(super) struct Flow {
     current: i64,
     since_check: u64,
     next_request: u64,
+    demand: bool,
+    burst_until: u64,
 }
 
 impl Flow {
     pub(super) const ZERO: Self = Self {
         epoch: 0, previous: 0, current: 0, since_check: 0, next_request: 0,
+        demand: false, burst_until: 0,
     };
+
+    pub(super) fn missed(&mut self) {
+        self.demand = true;
+    }
+
+    // Sample once per sweep. Either a real miss or a refill request
+    // (even if it was denied) signals a recent burst.
+    pub(super) fn large_reserve(
+        &mut self, now: u64, warming: bool, commit: Option<u64>, block: u64,
+    ) -> usize {
+        if std::mem::take(&mut self.demand) {
+            self.burst_until = now.saturating_add(BURST_HOLD_MS);
+        }
+        let extra = (warming || now < self.burst_until)
+            && commit.is_some_and(|n| n >= LARGE_COMMIT_FLOOR + block);
+        2 + usize::from(extra)
+    }
 
     fn advance(&mut self, now: u64) {
         let epoch = now / WINDOW_MS;
@@ -57,6 +89,7 @@ impl Flow {
     }
 
     pub(super) fn requested(&mut self, now: u64) {
+        self.demand = true;
         self.next_request = now + 25;
     }
 
@@ -112,6 +145,41 @@ mod tests {
     const BIG: u64 = 128 * MI;
     const SMALL: u64 = 64 * MI;
     const BRIDGE: u64 = 12_058_624;
+
+    #[test]
+    fn third_large_spare_follows_burst_startup_and_commit() {
+        for block in [BIG, SMALL] {
+            let mut f = Flow::ZERO;
+            let room = Some(LARGE_COMMIT_FLOOR + block);
+            assert_eq!(f.large_reserve(0, false, room, block), 2);
+            assert_eq!(f.large_reserve(0, true, room, block), 3);
+            assert_eq!(f.large_reserve(1, true, None, block), 2);
+            f.requested(10);
+            assert_eq!(f.large_reserve(11, false, room, block), 3);
+            assert_eq!(f.large_reserve(12, false, Some(LARGE_COMMIT_FLOOR + block - 1), block), 2);
+            assert_eq!(f.large_reserve(10 + BURST_HOLD_MS, false, room, block), 3);
+            assert_eq!(f.large_reserve(11 + BURST_HOLD_MS, false, room, block), 2);
+            f.missed();
+            assert_eq!(f.large_reserve(12 + BURST_HOLD_MS, false, room, block), 3);
+            assert_eq!(f.large_reserve(12 + 2 * BURST_HOLD_MS, false, room, block), 2);
+        }
+    }
+
+    #[test]
+    fn holding_large_spares_requires_known_headroom() {
+        let mem = Some([0, 0, 4 * BIG, 3 * BIG]);
+        let ram = Some(HEADROOM);
+        let commit = Some(LARGE_COMMIT_FLOOR);
+        assert!(can_hold_large(mem, ram, commit));
+        assert!(!can_add(mem, ram, commit, MOST));
+        assert!(!can_hold_large(None, ram, commit));
+        assert!(!can_hold_large(mem, None, commit));
+        assert!(!can_hold_large(mem, ram, None));
+        assert!(!can_hold_large(Some([0; 4]), ram, commit));
+        assert!(!can_hold_large(Some([0, 0, 4 * BIG, 3 * BIG + 1]), ram, commit));
+        assert!(!can_hold_large(mem, Some(HEADROOM - 1), commit));
+        assert!(!can_hold_large(mem, ram, Some(LARGE_COMMIT_FLOOR - 1)));
+    }
 
     #[test]
     fn bridge_size_and_small_bursts_both_reach_the_check() {
