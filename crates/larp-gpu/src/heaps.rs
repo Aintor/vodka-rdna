@@ -244,6 +244,19 @@ fn refill_size(block: u64, chunked: bool) -> u64 {
     if chunked { MOST } else { block }
 }
 
+fn exact_max() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_UPLOAD_EXACT_MAX").is_ok_and(|s| s.trim() == "1"))
+}
+
+// A whole staging arena can arrive on the submission path immediately
+// after another cut consumed part of the last spare. Do not make that
+// caller pay for extra unused capacity. Keep smaller cuts and refills
+// on their existing policy and preserve the startup reserve.
+fn demand_block(block: u64, len: u64, exact: bool, holding: bool) -> u64 {
+    if exact && !holding && len == MOST { MOST } else { block }
+}
+
 fn space(pool: &Pool) -> upload::Space {
     let mut room = upload::Space::default();
     for h in pool.heaps.iter().flatten() {
@@ -593,8 +606,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
 fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     let block = heap_size_of(kind);
     let size = if kind == Kind::Upload && len != 0 && adaptive() {
-        upload::miss_size(block, crate::host::available_physical_ram(),
-            crate::host::available_commit_headroom(), PRESSURE.load(Ordering::Relaxed))
+        let suggested = upload::miss_size(block, crate::host::available_physical_ram(),
+            crate::host::available_commit_headroom(), PRESSURE.load(Ordering::Relaxed));
+        demand_block(suggested, len, exact_max(), crate::pipeline::startup_active())
     } else {
         block
     };
@@ -933,6 +947,19 @@ mod tests {
             assert_eq!(refill_size(block, false), block);
             assert_eq!(refill_size(block, true), MOST);
             assert_eq!(refill_size(block, true) % STEP, 0);
+        }
+    }
+
+    #[test]
+    fn exact_max_limits_only_the_largest_live_upload_miss() {
+        for size in [MOST, SMALL_CARD_HEAP, HEAP] {
+            for len in (0..=MOST).step_by(STEP as usize) {
+                assert_eq!(demand_block(size, len, false, false), size);
+                assert_eq!(demand_block(size, len, true, true), size);
+                let expected = if len == MOST { MOST } else { size };
+                assert_eq!(demand_block(size, len, true, false), expected);
+                assert!(expected >= len);
+            }
         }
     }
 
