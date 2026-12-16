@@ -233,6 +233,17 @@ fn adaptive() -> bool {
     })
 }
 
+fn chunked() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_UPLOAD_CHUNKED").is_ok_and(|s| s.trim() == "1"))
+}
+
+/// The adaptive worker is the sole caller. Keep the forecast and admission
+/// test at nominal scale. Only the cost of one speculative allocation changes.
+fn refill_size(block: u64, chunked: bool) -> u64 {
+    if chunked { MOST } else { block }
+}
+
 fn space(pool: &Pool) -> upload::Space {
     let mut room = upload::Space::default();
     for h in pool.heaps.iter().flatten() {
@@ -391,7 +402,8 @@ fn refill(device: &ID3D12Device) {
     if !allowed {
         pools()[i].flow.denied(crate::host::now_ms());
     } else if !PRESSURE.load(Ordering::Relaxed) && !crate::pipeline::startup_active() {
-        let _ = grow_sized(device, Kind::Upload, 0, block, Purpose::Refill);
+        let size = refill_size(block, chunked());
+        let _ = grow_sized(device, Kind::Upload, 0, size, Purpose::Refill);
     }
 }
 
@@ -913,6 +925,15 @@ mod tests {
         assert!(!publish_warm(true, false, 10, 7));
         assert!(!publish_warm(true, true, 9, 7));
         assert!(!publish_warm(false, false, 9, 7));
+    }
+
+    #[test]
+    fn chunked_refill_always_fits_the_largest_request() {
+        for block in [HEAP, SMALL_CARD_HEAP] {
+            assert_eq!(refill_size(block, false), block);
+            assert_eq!(refill_size(block, true), MOST);
+            assert_eq!(refill_size(block, true) % STEP, 0);
+        }
     }
 
     #[test]
