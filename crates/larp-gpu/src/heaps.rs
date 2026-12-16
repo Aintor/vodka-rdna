@@ -48,6 +48,8 @@
 //! installed under the lock afterwards, its number looked for again there
 //! ([`take`]). A heap is released after the lock is let go ([`put_back`]).
 
+mod upload;
+
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -172,6 +174,7 @@ struct Pool {
     /// By number; `None`: released, the number free for the next heap made.
     heaps: Vec<Option<Heap>>,
     growth: Growth,
+    flow: upload::Flow,
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -203,7 +206,9 @@ impl Growth {
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; KINDS]> = Mutex::new([const { Pool { heaps: Vec::new(), growth: Growth::Ready } }; KINDS]);
+static POOLS: Mutex<[Pool; KINDS]> = Mutex::new([const { Pool {
+    heaps: Vec::new(), growth: Growth::Ready, flow: upload::Flow::ZERO,
+} }; KINDS]);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
@@ -219,6 +224,42 @@ static GROWTH: [Mutex<()>; KINDS] = [const { Mutex::new(()) }; KINDS];
 const UPLOAD_LIMIT: usize = 8;
 const UPLOAD_IDLE_MS: u64 = 10_000;
 const HEADROOM: u64 = 3 << 30;
+
+fn adaptive() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("LARP_UPLOAD_ADAPTIVE").is_ok_and(|s| s.trim() == "1")
+            && crate::perf_flags::heap_grow_one() && crate::perf_flags::upload_heap_retain()
+    })
+}
+
+fn space(pool: &Pool) -> upload::Space {
+    let mut room = upload::Space::default();
+    for h in pool.heaps.iter().flatten() {
+        room.empty += usize::from(h.empty());
+        for &free in h.free.values() {
+            room.add(free);
+        }
+    }
+    room
+}
+
+// Record every successful cut exactly once, including the first one in a
+// new heap. Do not query the driver or wake the worker under POOLS.
+fn after_take(pool: &mut Pool, len: u64, block: u64) -> bool {
+    let now = crate::host::now_ms();
+    if !pool.flow.take(now, len) || PRESSURE.load(Ordering::Relaxed)
+        || pool.growth != Growth::Ready || crate::pipeline::startup_active()
+    {
+        return false;
+    }
+    let target = pool.flow.target(now, block);
+    if !space(pool).needs(target, block) {
+        return false;
+    }
+    pool.flow.requested(now);
+    true
+}
 
 // Move a bounded burst of upload allocations to the initial pipeline hold.
 // The target counts *all* upload heaps, including those already in use.
@@ -248,7 +289,7 @@ fn warm_window(until: &AtomicU64, now: u64, holding: bool) -> bool {
 
 fn prewarm() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_UPLOAD_PREWARM").is_ok_and(|s| s.trim() == "1"))
+    adaptive() || *ON.get_or_init(|| std::env::var("LARP_UPLOAD_PREWARM").is_ok_and(|s| s.trim() == "1"))
 }
 
 fn warm_room(memory: Option<[u64; 4]>, ram: Option<u64>, commit: Option<u64>, growing: bool) -> bool {
@@ -313,6 +354,7 @@ fn warm_once() {
 enum Purpose {
     Normal,
     Warm,
+    Refill,
 }
 
 fn publish_warm(holding: bool, pressure: bool, total: usize, empty: usize) -> bool {
@@ -326,6 +368,33 @@ fn needs_room(pool: &Pool) -> bool {
         && pool.heaps.iter().flatten().flat_map(|h| h.free.values()).map(|n| n / MOST).sum::<u64>() < 2
 }
 
+// Called only by the existing single worker. Recheck the forecast after
+// waiting for the growth mutex. A synchronous miss may already have won.
+fn refill(device: &ID3D12Device) {
+    let i = Kind::Upload as usize;
+    let block = heap_size_of(Kind::Upload);
+    if PRESSURE.load(Ordering::Relaxed) || crate::pipeline::startup_active() {
+        return;
+    }
+    {
+        let mut pools = pools();
+        let pool = &mut pools[i];
+        let target = pool.flow.target(crate::host::now_ms(), block);
+        if pool.growth != Growth::Ready || !space(pool).needs(target, block) {
+            return;
+        }
+    }
+    let memory = crate::host::host().and_then(|h| h.video_memory());
+    let ram = crate::host::available_physical_ram();
+    let commit = crate::host::available_commit_headroom();
+    let allowed = upload::can_add(memory, ram, commit, block);
+    if !allowed {
+        pools()[i].flow.denied(crate::host::now_ms());
+    } else if !PRESSURE.load(Ordering::Relaxed) && !crate::pipeline::startup_active() {
+        let _ = grow_sized(device, Kind::Upload, 0, block, Purpose::Refill);
+    }
+}
+
 fn request_growth(device: &ID3D12Device) {
     use std::sync::{OnceLock, mpsc};
     static WORKER: OnceLock<Option<mpsc::SyncSender<()>>> = OnceLock::new();
@@ -335,6 +404,10 @@ fn request_growth(device: &ID3D12Device) {
         let work = move || {
             while rx.recv().is_ok() {
                 let _growth = GROWTH[Kind::Upload as usize].lock().unwrap_or_else(|e| e.into_inner());
+                if adaptive() {
+                    refill(&device);
+                    continue;
+                }
                 let needed = needs_room(&pools()[Kind::Upload as usize]);
                 if needed {
                     let _ = grow(&device, Kind::Upload, 0);
@@ -369,19 +442,22 @@ pub(crate) fn second() {
     }
     let now = crate::host::now_ms();
     let warming = warm_window(&WARM_UNTIL, now, crate::pipeline::startup_active());
-    let (ram, commit) = if warming {
+    let active = adaptive();
+    let (ram, commit) = if warming || active {
         (crate::host::available_physical_ram(), crate::host::available_commit_headroom())
     } else {
         (None, None)
     };
     let safe = !pressure && warm_room(memory, ram, commit, false);
     let warm = safe && warming;
+    let block = if active { heap_size_of(Kind::Upload) } else { 0 };
     let mut retired = Vec::new();
     {
         let mut pools = pools();
         let pool = &mut pools[Kind::Upload as usize];
         let empty = pool.heaps.iter().flatten().filter(|h| h.empty()).count();
-        if warm && empty <= UPLOAD_LIMIT {
+        let keep = active && safe && space(pool).usable < pool.flow.target(now, block) + block;
+        if (warm || keep) && empty <= UPLOAD_LIMIT {
             return;
         }
         for slot in &mut pool.heaps {
@@ -437,6 +513,8 @@ fn retire_uploads(heaps: Vec<Heap>) {
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     let one = crate::perf_flags::heap_grow_one();
+    let active = kind == Kind::Upload && adaptive();
+    let block = if active { heap_size_of(kind) } else { 0 };
     let mut growth = None;
     loop {
         let mut pools = pools();
@@ -461,7 +539,11 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             h.free_bytes -= len;
             h.empty_since = None;
             let result = (h.heap.clone(), i, at);
-            let ahead = one && kind == Kind::Upload && len >= MOST / 2 && needs_room(pool);
+            let ahead = if active {
+                after_take(pool, len, block)
+            } else {
+                one && kind == Kind::Upload && len >= MOST / 2 && needs_room(pool)
+            };
             drop(pools);
             if ahead {
                 request_growth(device);
@@ -481,7 +563,14 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     }
     let made = grow(device, kind, len)?;
     drop(growth);
-    if one && kind == Kind::Upload && len >= MOST / 2 && heap_size_of(kind) - len < 2 * MOST {
+    let ahead = if active {
+        let mut pools = pools();
+        let pool = &mut pools[kind as usize];
+        after_take(pool, len, block)
+    } else {
+        one && kind == Kind::Upload && len >= MOST / 2 && heap_size_of(kind) - len < 2 * MOST
+    };
+    if ahead {
         request_growth(device);
     }
     Some(made)
@@ -490,7 +579,14 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
 // A zero reservation installs a whole spare. Failure to make a speculative
 // heap must never blacklist normal allocations.
 fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
-    grow_sized(device, kind, len, heap_size_of(kind), Purpose::Normal)
+    let block = heap_size_of(kind);
+    let size = if kind == Kind::Upload && len != 0 && adaptive() {
+        upload::miss_size(block, crate::host::available_physical_ram(),
+            crate::host::available_commit_headroom(), PRESSURE.load(Ordering::Relaxed))
+    } else {
+        block
+    };
+    grow_sized(device, kind, len, size, Purpose::Normal)
 }
 
 fn grow_sized(
@@ -520,6 +616,9 @@ fn grow_sized(
     let error = made.as_ref().err().map(|e| e.code());
     let Some(heap) = made.ok().and(heap) else {
         if len == 0 {
+            if purpose == Purpose::Refill {
+                pools()[kind as usize].flow.denied(crate::host::now_ms());
+            }
             return None;
         }
         let mut pools = pools();
@@ -539,6 +638,9 @@ fn grow_sized(
         crate::host::host().and_then(|h| h.video_memory()),
         crate::host::available_physical_ram(), crate::host::available_commit_headroom(), false,
     ) {
+        if purpose == Purpose::Refill {
+            pools()[kind as usize].flow.denied(crate::host::now_ms());
+        }
         return None;
     }
     crate::made::at("heap of placed buffers", size);
@@ -558,6 +660,7 @@ fn grow_sized(
         free.insert(len, size - len);
     }
     let made = Heap { heap: heap.clone(), size, free, free_bytes: size - len, empty_since: (len == 0).then(crate::host::now_ms) };
+    let nominal = if purpose == Purpose::Refill { heap_size_of(Kind::Upload) } else { 0 };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
     // A concurrent return may have filled the reserve during CreateHeap.
@@ -570,6 +673,12 @@ fn grow_sized(
                 let total = pool.heaps.iter().flatten().count();
                 let empty = pool.heaps.iter().flatten().filter(|h| h.empty()).count();
                 publish_warm(holding, pressure, total, empty)
+            }
+            // A concurrent return is not a failed allocation. Keep the
+            // normal request interval instead of backing off for 500 ms.
+            Purpose::Refill => {
+                let target = pool.flow.target(crate::host::now_ms(), nominal);
+                !pressure && !holding && space(pool).needs(target, nominal)
             }
             Purpose::Normal => unreachable!(),
         };
@@ -614,6 +723,9 @@ fn put_back(kind: Kind, heap: usize, mut at: u64, mut len: u64) {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
         let Some(Some(h)) = pool.heaps.get_mut(heap) else { return };
+        if kind == Kind::Upload && adaptive() {
+            pool.flow.give(crate::host::now_ms(), len);
+        }
         h.free_bytes += len;
         if let Some((&before, &n)) = h.free.range(..at).next_back()
             && before + n == at
