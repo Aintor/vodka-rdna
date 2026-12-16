@@ -50,6 +50,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use windows::Win32::Graphics::Direct3D12::{D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, D3D12_HEAP_DESC, D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_CUSTOM, D3D12_MEMORY_POOL_L0, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ID3D12Heap, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
+use crate::cardmem::Placement;
 use crate::host::{HostList, host};
 
 /// `LARP_OBJECT_DIRECT=1` (opt-in, default off): buffer objects written in place.
@@ -269,7 +270,7 @@ pub(crate) static MERGE_SETTLES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 
 /// in all ([`CARD_MOST`]; it was 16 and 512): the shader writes of the
 /// smaller buffers are then found by the card's hashes too, and with that
 /// the first room's walls were drawn in every run.
-const CARD_LEAST: u64 = 1 << 20;
+pub(crate) const CARD_LEAST: u64 = 1 << 20;
 /// The most bytes of copies in the card's memory (their "before" twins not
 /// counted: a copy shaders write takes its size twice).
 const CARD_MOST: u64 = 1024 << 20;
@@ -320,7 +321,7 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// copy, if the copy is to be there: the size is at least [`CARD_LEAST`]
 /// and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
-fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
+fn card_for(size: u64, spilled: &mut bool, placement: Placement) -> Option<ID3D12Resource> {
     let (least, most) = (CARD_LEAST, CARD_MOST);
     if size < least || size >= 1 << 30 {
         return None;
@@ -331,7 +332,7 @@ fn card_for(size: u64, spilled: &mut bool) -> Option<ID3D12Resource> {
     }
     // Only while the card has room by the layer's budget
     // (`crate::cardmem::may_place`), and [`CARD_MOST`] at most.
-    if !crate::cardmem::may_place(size) {
+    if !crate::cardmem::may_place(size, placement) {
         *spilled = true;
         return None;
     }
@@ -430,9 +431,9 @@ pub(crate) fn race(kind: usize, what: impl FnOnce() -> String) {
 
 /// A buffer of `size` bytes in the card's memory that the CPU maps, for a
 /// window, if it is to be there ([`WINDOW_MAPPED_MOST`]).
-fn window_mapped_for(size: u64, spilled: &mut bool) -> Option<(ID3D12Resource, *mut u8)> {
+fn window_mapped_for(size: u64, spilled: &mut bool, placement: Placement) -> Option<(ID3D12Resource, *mut u8)> {
     let host = host()?;
-    let room = crate::cardmem::may_place(size);
+    let room = crate::cardmem::may_place(size, placement);
     if !room || MAPPED[0].fetch_add(size, Ordering::Relaxed) + size > WINDOW_MAPPED_MOST {
         if room {
             MAPPED[0].fetch_sub(size, Ordering::Relaxed);
@@ -5270,9 +5271,9 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             Plan::Owned => Arc::new(Shadow::owned_copy(key.0, bytes, false)?),
             Plan::Fed(from, to) => match fed_for(key.0, bytes, from, to) {
                 Some(fed) => fed,
-                None => Arc::new(mirrored(key.0, bytes, false)?),
+                None => Arc::new(mirrored(key.0, bytes, Placement::Initial)?),
             },
-            Plan::Mirrored => Arc::new(mirrored(key.0, bytes, false)?),
+            Plan::Mirrored => Arc::new(mirrored(key.0, bytes, Placement::Initial)?),
         };
         // Whether no upload memory could be made for its first upload: it
         // is stored without one.
@@ -5409,14 +5410,14 @@ fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
 /// 256 bytes fit; shaders write some buffers, so not upload memory), and,
 /// for a big one with `cards`, a buffer in the card's memory that shaders
 /// see, the one in the PC's memory then the CPU's side ([`card_for`]).
-fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
+fn mirrored(start: u64, len: u64, placement: Placement) -> Option<Shadow> {
     let size = len.next_multiple_of(1 << 16);
     let host = host()?;
     let mut spilled = false;
     let mut on_card = None;
-    if card_only {
+    if placement != Placement::Initial {
         // If placement fails, the caller still has a usable system shadow.
-        on_card = Some(card_for(size, &mut spilled)?);
+        on_card = Some(card_for(size, &mut spilled, placement)?);
     }
     let Some((buffer, data)) = host.shared_buffer(crate::hostmem::Pool::Copies, size) else {
         if on_card.is_some() {
@@ -5425,7 +5426,7 @@ fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
         return None;
     };
     crate::host::name(&buffer, || format!("title buffer {start:#x}+{len:#x}"));
-    let (buffer, card) = match on_card.or_else(|| card_for(size, &mut spilled)) {
+    let (buffer, card) = match on_card.or_else(|| card_for(size, &mut spilled, placement)) {
         Some(on_card) => {
             crate::host::name(&on_card, || format!("title buffer {start:#x}+{len:#x} on the card"));
             tracing::debug!(start = format_args!("{start:#x}"), len, "host copy: a buffer's is in the card's memory");
@@ -5639,7 +5640,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
             std::panic::Location::caller(),
         );
     }
-    let shadow = Arc::new(window_mirror(start, len, false)?);
+    let shadow = Arc::new(window_mirror(start, len, Placement::Initial)?);
     #[cfg(feature = "diagnostics")]
     if crate::bufobj::counts_miss(address as usize) {
         padded::window_made();
@@ -5755,14 +5756,14 @@ fn heap_window_buffer(start: u64, len: u64) -> Option<(ID3D12Resource, *mut u8, 
     Some((buffer, data.cast::<u8>(), Some(lines)))
 }
 
-fn window_mirror(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
+fn window_mirror(start: u64, len: u64, placement: Placement) -> Option<Shadow> {
     // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`).
     let mut spilled = false;
-    let mapped = window_mapped_for(len, &mut spilled);
+    let mapped = window_mapped_for(len, &mut spilled, placement);
     let is_mapped = mapped.is_some();
     let (buffer, data, grid) = match mapped {
         Some((buffer, data)) => (buffer, data, None),
-        None if card_only => return None,
+        None if placement != Placement::Initial => return None,
         // A heap of its own for the 64 KiB-shifted alias buffers of
         // stride-12 views (or a committed buffer as before).
         None => {
@@ -5790,18 +5791,18 @@ fn window_mirror(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
 
 /// Build the replacement before swapping the table entry. New bindings
 /// refresh it normally; recorded lists retain the copy they bound.
-pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64) -> bool {
+pub(crate) fn place_move(copy: &Arc<Shadow>, bytes: u64, frame: u64, placement: Placement) -> bool {
     let (start, len) = copy.span();
     let replacement = if copy.window {
         if MAPPED[0].load(Ordering::Relaxed) + bytes > WINDOW_MAPPED_MOST {
             return false;
         }
-        window_mirror(start, len, true)
+        window_mirror(start, len, placement)
     } else {
         if CARD_BYTES[0].load(Ordering::Relaxed) + bytes > CARD_MOST {
             return false;
         }
-        mirrored(start, len, true)
+        mirrored(start, len, placement)
     };
     let Some(replacement) = replacement else { return false };
     let replacement = Arc::new(replacement);

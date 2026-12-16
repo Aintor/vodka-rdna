@@ -513,17 +513,23 @@ fn spare_idle(empty_since: Option<u64>, now: u64) -> bool {
 pub(crate) fn trim_idle_card_spare() {
     let Some(f) = crate::cardmem::figures() else { return };
     let over_budget = f.used > f.budget;
-    if !over_budget && (!crate::cardmem::tight_budget() || f.used < f.target()) {
+    if f.budget == 0 || f.used < f.target().saturating_sub(256 << 20) {
         return;
     }
     let now = crate::host::now_ms();
-    let idle_ms = if over_budget { OVER_BUDGET_IDLE_MS } else { SPARE_IDLE_MS };
+    let idle_ms = if crate::cardmem::relief_active() {
+        250
+    } else if over_budget {
+        OVER_BUDGET_IDLE_MS
+    } else {
+        SPARE_IDLE_MS
+    };
     let mut released: Vec<(Kind, Heap)> = Vec::new();
     {
         let mut pools = pools();
         for kind in [Kind::Card, Kind::CardTilesFixed] {
             for slot in &mut pools[kind as usize].heaps {
-                if slot.as_ref().is_some_and(|h| spare_idle_for(h.empty_since, now, idle_ms))
+                if slot.as_ref().is_some_and(|h| h.empty() && spare_idle_for(h.empty_since, now, idle_ms))
                     && let Some(h) = slot.take()
                 {
                     released.push((kind, h));
@@ -535,6 +541,7 @@ pub(crate) fn trim_idle_card_spare() {
         }
     }
     for (kind, h) in released {
+        tracing::info!(bytes = h.size, idle_ms, "VRAM test: releasing an empty card heap");
         release(kind, Some(h));
     }
 }
