@@ -1195,8 +1195,8 @@ struct Lower<'a> {
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
     /// Single-predecessor `LaneExit::Jump` back-edge latches whose iteration
-    /// limit is folded into the predecessor branch (`pred -> (latch, header)`).
-    latch_guard_pred: HashMap<usize, (usize, usize)>,
+    /// limit is folded into the predecessor branch (`pred -> (latch, header, has_body)`).
+    latch_guard_pred: HashMap<usize, (usize, usize, bool)>,
     /// Incremented counter value computed at `pred` for each guarded `latch`.
     latch_guard_next: HashMap<usize, Option<V>>,
     /// Whether `LARP_LOOP_REPORT` instrumentation is emitted for loop limits.
@@ -2828,21 +2828,6 @@ pub fn host_is_amd() -> bool {
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Whether a wave-uniform (`alike`) `v_readfirstlane_b32` must still emit an
-/// unguarded `WaveReadLaneFirst` in DXIL instead of taking the VGPR value
-/// directly.
-///
-/// On AMD (`amdxc64.dll`), vector memory loads (`bufferLoad`, `textureLoad`)
-/// write VGPRs that LLVM AMDGPU uniformity analysis treats as divergent
-/// unless scalarized by `WaveReadLaneFirst`; eliding it turns uniform
-/// scalar branches into divergent EXEC-masked branches and causes severe
-/// VGPR / scratch spilling (e.g. `CS_ScreenProbes_ActivateRays`).
-/// `fold_uniform_wave_reads` still removes genuinely SGPR-uniform reads
-/// (constants, cbuffer loads, `groupId`).
-fn keep_uniform_first_lane_for(is_amd: bool) -> bool {
-    is_amd
-}
-
 /// Natural loop body nodes for `header`, computed by walking predecessors
 /// backward from reachable back-edge sources (`rpo[header] <= rpo[q]`).
 fn natural_loop_nodes(
@@ -2950,6 +2935,26 @@ pub fn bvh_fences_enabled() -> bool {
 /// (`0x887A0006`). From iceboerg00/larp-amd `5d7f95f`.
 pub fn heap_first_lane_enabled() -> bool {
     amd_switch("LARP_HEAP_FIRST_LANE")
+}
+
+/// `LARP_UNIFORM_FIRST_LANE`: keep `WaveReadLaneFirst` for wave-uniform (`alike`)
+/// `v_readfirstlane_b32` instead of reading the VGPR directly. On AMD (`amdxc64.dll`), vector
+/// memory loads write VGPRs that LLVM AMDGPU uniformity analysis treats conservatively as
+/// divergent unless explicitly scalarized; eliding the read causes severe VGPR / scratch
+/// spilling (`CS_ScreenProbes_ActivateRays`). `fold_uniform_wave_reads` still removes genuinely
+/// SGPR-uniform reads (constants, cbuffer loads, `groupId`). Default on for AMD hosts, off for
+/// others (`0`/`1` override).
+pub fn uniform_first_lane_enabled() -> bool {
+    amd_switch("LARP_UNIFORM_FIRST_LANE")
+}
+
+/// `LARP_LOOP_EXIT`: route single-predecessor `LaneExit::Jump` `LOOP_LIMIT` exits through the
+/// predecessor branch's natural loop exit (matching `LaneExit::Branch` back-edges) rather than
+/// `abort_block()` (`ret void`, plus `discard` in pixel shaders), avoiding multi-exit
+/// `StructurizeCFG` EXEC-mask blowup and VGPR spilling on AMD (`amdxc64.dll`). Default on for
+/// AMD hosts, off for others (`0`/`1` override).
+pub fn loop_exit_enabled() -> bool {
+    amd_switch("LARP_LOOP_EXIT")
 }
 
 /// Tells the translator that the host GPU is NVIDIA (enables opt-in bit-exact NVIDIA
@@ -4624,56 +4629,63 @@ impl<'a> Lower<'a> {
         // predecessor branch's natural loop exit (matching `LaneExit::Branch`
         // back-edges) rather than a synthetic `ret void` `abort_block`, avoiding
         // multi-exit `StructurizeCFG` EXEC-mask blowup.
-        let mut loop_cache: HashMap<usize, HashSet<usize>> = HashMap::new();
-        for &b in &order {
-            let LaneExit::Jump(header) = self.x.st.exits[b] else {
-                continue;
-            };
-            if !self.counters.contains_key(&header)
-                || self.rpo[header] > self.rpo[b]
-                || b == header
-                || self.counters.contains_key(&b)
-            {
-                continue;
+        if loop_exit_enabled() {
+            let mut loop_cache: HashMap<usize, HashSet<usize>> = HashMap::new();
+            for &b in &order {
+                let LaneExit::Jump(header) = self.x.st.exits[b] else {
+                    continue;
+                };
+                if !self.counters.contains_key(&header)
+                    || self.rpo[header] > self.rpo[b]
+                    || b == header
+                    || self.counters.contains_key(&b)
+                {
+                    continue;
+                }
+                let mut preds = p.blocks[b]
+                    .preds
+                    .iter()
+                    .copied()
+                    .filter(|&q| self.block[q].is_some());
+                let (Some(pred), None) = (preds.next(), preds.next()) else {
+                    continue;
+                };
+                if self.rpo[header] > self.rpo[pred]
+                    || self.rpo[pred] >= self.rpo[b]
+                    || self.latch_guard_pred.contains_key(&pred)
+                {
+                    continue;
+                }
+                let LaneExit::Branch { taken, not_taken, .. } = self.x.st.exits[pred] else {
+                    continue;
+                };
+                if taken == not_taken {
+                    continue;
+                }
+                let other = if taken == b {
+                    not_taken
+                } else if not_taken == b {
+                    taken
+                } else {
+                    continue;
+                };
+                if self.counters.contains_key(&other) && self.rpo[other] <= self.rpo[pred] {
+                    continue;
+                }
+                let loop_nodes = loop_cache
+                    .entry(header)
+                    .or_insert_with(|| natural_loop_nodes(p, &self.block, &self.rpo, header));
+                if loop_nodes.contains(&other) {
+                    continue;
+                }
+                // If latch `b` executes loop body instructions (not just `s_branch`), gate on
+                // `phi < limit` before entering `b` so the latch body still runs the full `limit`
+                // times; an empty jump-only latch executes loop work before `pred` and matches
+                // `LaneExit::Branch` (`next < limit`).
+                let has_body = p.blocks[b].insts.iter().any(|i| i.name() != "s_branch");
+                self.latch_guard_pred.insert(pred, (b, header, has_body));
+                self.latch_guard_next.insert(b, None);
             }
-            let mut preds = p.blocks[b]
-                .preds
-                .iter()
-                .copied()
-                .filter(|&q| self.block[q].is_some());
-            let (Some(pred), None) = (preds.next(), preds.next()) else {
-                continue;
-            };
-            if self.rpo[header] > self.rpo[pred]
-                || self.rpo[pred] >= self.rpo[b]
-                || self.latch_guard_pred.contains_key(&pred)
-            {
-                continue;
-            }
-            let LaneExit::Branch { taken, not_taken, .. } = self.x.st.exits[pred] else {
-                continue;
-            };
-            if taken == not_taken {
-                continue;
-            }
-            let other = if taken == b {
-                not_taken
-            } else if not_taken == b {
-                taken
-            } else {
-                continue;
-            };
-            if self.counters.contains_key(&other) && self.rpo[other] <= self.rpo[pred] {
-                continue;
-            }
-            let loop_nodes = loop_cache
-                .entry(header)
-                .or_insert_with(|| natural_loop_nodes(p, &self.block, &self.rpo, header));
-            if loop_nodes.contains(&other) {
-                continue;
-            }
-            self.latch_guard_pred.insert(pred, (b, header));
-            self.latch_guard_next.insert(b, None);
         }
         if !self.left.is_empty() {
             // the innermost region around each block is that of the branch lowered last
@@ -12318,7 +12330,7 @@ impl<'a> Lower<'a> {
                     // Every lane of the console wave holds the same there (`alike`), inside
                     // EXEC or not: the first lane's value is this lane's own. No other lane
                     // is asked, so it does not matter which lanes the host runs together.
-                    if keep_uniform_first_lane_for(host_is_amd()) {
+                    if uniform_first_lane_enabled() {
                         let (r, _) = self.first_lane(a, None);
                         let r = self.helper_reads_own(a, r);
                         return int(self, r);
@@ -16070,16 +16082,27 @@ impl<'a> Lower<'a> {
                 } else if back(self, not_taken) {
                     let stop = self.count_iteration(not_taken, pred::IUGE);
                     self.s.m.bin(self.cur, Bin::Or, cond, stop)
-                } else if let Some(&(latch, header)) = self.latch_guard_pred.get(&b) {
+                } else if let Some(&(latch, header, compare_before_increment)) = self.latch_guard_pred.get(&b) {
+                    // Direct back-edges on either side are already excluded during setup (and if
+                    // a latch somehow arrives before its predecessor, `latch_guard_next[latch]`
+                    // remains `None` so it safely emits `abort_block()`).
                     if taken == latch {
-                        let (ok, next) =
-                            self.count_iteration_value(header, pred::IULT, true, Some((cond, true)));
+                        let (ok, next) = self.count_iteration_value(
+                            header,
+                            pred::IULT,
+                            compare_before_increment,
+                            Some((cond, true)),
+                        );
                         self.latch_guard_next.insert(latch, Some(next));
                         self.s.m.bin(self.cur, Bin::And, cond, ok)
                     } else {
                         debug_assert_eq!(not_taken, latch);
-                        let (stop, next) =
-                            self.count_iteration_value(header, pred::IUGE, true, Some((cond, false)));
+                        let (stop, next) = self.count_iteration_value(
+                            header,
+                            pred::IUGE,
+                            compare_before_increment,
+                            Some((cond, false)),
+                        );
                         self.latch_guard_next.insert(latch, Some(next));
                         self.s.m.bin(self.cur, Bin::Or, cond, stop)
                     }
@@ -17433,7 +17456,7 @@ pub(super) mod int_image_load_tests {
 #[cfg(test)]
 mod user_zero_tests {
     use super::int_image_load_tests::{dxil_names, emit_image_load_cs, vop1, vop3};
-    use super::{TEST_HOST_AMD, keep_uniform_first_lane_for, user_zero_for};
+    use super::{TEST_HOST_AMD, uniform_first_lane_enabled, user_zero_for};
     use crate::native::HwStage;
 
     struct ResetHostAmd;
@@ -17453,14 +17476,16 @@ mod user_zero_tests {
 
     #[test]
     fn only_amd_keeps_uniform_first_lane_for_scalarization() {
-        assert!(keep_uniform_first_lane_for(true));
-        assert!(!keep_uniform_first_lane_for(false));
+        let _guard = ResetHostAmd;
+        TEST_HOST_AMD.set(Some(true));
+        assert!(uniform_first_lane_enabled());
+        TEST_HOST_AMD.set(Some(false));
+        assert!(!uniform_first_lane_enabled());
 
         // End-to-end DXIL check: uniform image_load (coords from scalar s0, s1)
         // followed by v_readfirstlane_b32 s2, v5; v_mov_b32 v0, s2.
         // An unused v_readlane_b32 sets `console_lanes` -> `wave_size = Some(32)`
         // so `alike` runs on this native wave32 compute shader.
-        let _guard = ResetHostAmd;
         let mut body = vec![vop1(0x002, 2, 256 + 5), vop1(0x001, 0, 2)];
         body.extend_from_slice(&vop3(0x360, 3, 256 + 1, 128, 0));
 
@@ -17485,12 +17510,28 @@ mod loop_limit_tests {
     use std::collections::HashMap;
 
     use super::super::bitcode::{Bin, pred};
+    use super::super::loop_limit;
     use super::int_image_load_tests::vop1;
-    use super::{lower_with_report, natural_loop_nodes};
+    use super::{LOOP_LIMIT, TEST_HOST_AMD, lower_with_report, natural_loop_nodes};
     use crate::native::{
         ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
     };
     use crate::{io, ir, resource, structure};
+
+    struct ResetHostAmd;
+    impl Drop for ResetHostAmd {
+        fn drop(&mut self) {
+            TEST_HOST_AMD.set(None);
+        }
+    }
+
+    fn expected_cs_loop_limit() -> i64 {
+        let limit = match loop_limit() {
+            LOOP_LIMIT => 1 << 12,
+            named => named,
+        };
+        i64::from(limit)
+    }
 
     const fn s_branch(rel_dwords: i16) -> u32 {
         0xBF80_0000 | 0x02 << 16 | (rel_dwords as u16) as u32
@@ -17615,6 +17656,7 @@ mod loop_limit_tests {
         let mut rets = 0usize;
 
         let mut in_func = false;
+        let mut fn_blocks_completed = 0usize;
         let mut inst_id = 0u32;
         let mut cur_blk = 0usize;
 
@@ -17627,6 +17669,7 @@ mod loop_limit_tests {
                     if let Some((popped, _)) = stack.pop() {
                         if popped == 12 {
                             in_func = false;
+                            fn_blocks_completed += 1;
                         }
                     } else {
                         break;
@@ -17738,9 +17781,10 @@ mod loop_limit_tests {
                         _ => {}
                     }
                 }
-                _ => break,
+                other => panic!("unexpected bitcode abbreviation {other} at bit {}", b.pos),
             }
         }
+        assert_eq!(fn_blocks_completed, 1, "expected FUNCTION_BLOCK to decode completely");
 
         let mut block_calls: HashMap<usize, Vec<String>> = HashMap::new();
         for (blk, fn_val) in raw_calls {
@@ -17757,11 +17801,10 @@ mod loop_limit_tests {
         }
     }
 
-    fn build_jump_latch_while_loop_program() -> NativeProgram {
+    fn build_jump_latch_loop_program(body_in_latch: bool, pred_has_back_edge: bool) -> NativeProgram {
         // Entry loads image into v5 and moves v5 to v6; header checks v6 == 0,
-        // branching out to exit (forward) or falling through to latch which
-        // adds v3 (non-literal so `counted` keeps the limit) to v6 and jumps
-        // back to header.
+        // branching out to exit (forward, or back to header if `pred_has_back_edge`)
+        // or falling through to latch which jumps back to header.
         let mut words = vec![s_mov_b32(5, 0x80), s_mov_b32(7, 0x80)];
         words.extend_from_slice(&s_load_dwordx4(8, 4));
         words.extend_from_slice(&s_load_dwordx8(16, 6));
@@ -17775,22 +17818,34 @@ mod loop_limit_tests {
         ]);
         words.push(vop1(0x001, 6, 256 + 5));
         let header_idx = words.len();
+        if !body_in_latch {
+            words.push(vop2(0x25, 6, 6, 256 + 3));
+        }
         words.extend_from_slice(&vop3(0x360, 2, 256 + 6, 128, 0));
         words.push(s_cmp_eq_u32(2, 128));
-        // Skip latch (2 words: vop2 + s_branch) if s2 != 0.
-        words.push(s_cbranch_scc0(2));
-        // Latch: v_add_nc_u32 v6, v3, v6; s_branch header
-        words.push(vop2(0x25, 6, 6, 256 + 3));
+        // Skip latch if s2 != 0.
+        let skip_words: i16 = if body_in_latch { 2 } else { 1 };
+        words.push(s_cbranch_scc0(skip_words));
+        // Latch: optional `v_add_nc_u32 v6, v3, v6;` + `s_branch header`
+        if body_in_latch {
+            words.push(vop2(0x25, 6, 6, 256 + 3));
+        }
         let branch_idx = words.len();
         let rel = header_idx as isize - (branch_idx as isize + 1);
         words.push(s_branch(rel as i16));
-        // Exit:
-        words.push(vop1(0x001, 0, 256 + 6));
-        words.extend_from_slice(&[
-            0x38 << 26 | 0x1C << 18,
-            0x80 << 24 | ((8u32 >> 2) & 0x1F) << 16,
-        ]);
-        words.push(0xBF81_0000); // s_endpgm
+        // Exit (or continue back-edge to header when testing predecessor back-edge):
+        if pred_has_back_edge {
+            let cont_idx = words.len();
+            let cont_rel = header_idx as isize - (cont_idx as isize + 1);
+            words.push(s_branch(cont_rel as i16));
+        } else {
+            words.push(vop1(0x001, 0, 256 + 6));
+            words.extend_from_slice(&[
+                0x38 << 26 | 0x1C << 18,
+                0x80 << 24 | ((8u32 >> 2) & 0x1F) << 16,
+            ]);
+            words.push(0xBF81_0000); // s_endpgm
+        }
 
         NativeProgram {
             stage: HwStage::Cs,
@@ -17852,7 +17907,12 @@ mod loop_limit_tests {
         }
     }
 
-    fn find_counter_phi_and_4096_cmp(d: &DecodedDxil, want_pred: Option<u8>) -> (u32, u32, u8) {
+    fn find_counter_phi_and_limit_cmp(
+        d: &DecodedDxil,
+        want_pred: Option<u8>,
+        expect_next: bool,
+    ) -> (u32, u32, u8) {
+        let limit = expected_cs_loop_limit();
         let mut found = None;
         for (&cmp_id, inst) in &d.insts {
             let DecodedInst::Cmp(p, lhs, rhs) = *inst else {
@@ -17865,12 +17925,21 @@ mod loop_limit_tests {
             } else if p != pred::IULT && p != pred::IUGE {
                 continue;
             }
-            if d.consts.get(&rhs) != Some(&4096) {
+            if d.consts.get(&rhs) != Some(&limit) {
                 continue;
             }
-            // Pre-latch comparison must compare `phi` directly (0..4095 -> 4096 latch
-            // runs), and that `phi` must receive 0 and `Bin(Add, phi, 1)`.
-            let Some(DecodedInst::Phi(incoming)) = d.insts.get(&lhs) else {
+            let phi_id = if expect_next {
+                let Some(DecodedInst::Bin(op, a, b)) = d.insts.get(&lhs) else {
+                    continue;
+                };
+                if *op != Bin::Add as u64 || d.consts.get(b) != Some(&1) {
+                    continue;
+                }
+                *a
+            } else {
+                lhs
+            };
+            let Some(DecodedInst::Phi(incoming)) = d.insts.get(&phi_id) else {
                 continue;
             };
             let has_zero = incoming.iter().any(|v| d.consts.get(v) == Some(&0));
@@ -17878,22 +17947,48 @@ mod loop_limit_tests {
                 matches!(
                     d.insts.get(v),
                     Some(DecodedInst::Bin(op, a, b))
-                        if *op == Bin::Add as u64 && *a == lhs && d.consts.get(b) == Some(&1)
+                        if *op == Bin::Add as u64 && *a == phi_id && d.consts.get(b) == Some(&1)
                 )
             });
             if has_zero && has_inc {
-                found = Some((lhs, cmp_id, p));
+                found = Some((phi_id, cmp_id, p));
                 break;
             }
         }
-        found.expect("expected counter phi compared directly against 4096")
+        found.unwrap_or_else(|| {
+            panic!("expected counter cmp against {limit} (expect_next={expect_next})")
+        })
+    }
+
+    fn lower_test_program(native: &NativeProgram, report: bool) -> DecodedDxil {
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(&p, native).expect("io::raise");
+        let lowered = lower_with_report(
+            &super::Parts {
+                native,
+                p: &p,
+                st: &st,
+                io: &stage_io,
+                res: &res,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                prims: Vec::new(),
+                mesh_stride: 0,
+            },
+            report,
+        )
+        .expect("lower");
+        decode_dxil(&lowered.dxil)
     }
 
     #[test]
-    fn jump_latch_while_loop_gates_at_natural_exit_without_abort_ret() {
-        let native = build_jump_latch_while_loop_program();
+    fn jump_latch_while_loop_gates_at_natural_exit_only_on_amd() {
+        let _guard = ResetHostAmd;
+        let native = build_jump_latch_loop_program(true, false);
         let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
-        let st = structure::structure(&p).expect("structure");
         let order = ir::reverse_postorder(&p.blocks);
         let mut rpo = vec![usize::MAX; p.blocks.len()];
         for (n, &b) in order.iter().enumerate() {
@@ -17912,29 +18007,40 @@ mod loop_limit_tests {
         assert!(loop_nodes.contains(&hdr_ir));
         assert!(loop_nodes.len() >= 2, "{loop_nodes:?}");
 
-        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
-            .expect("resource::track");
-        let stage_io = io::raise(&p, &native).expect("io::raise");
-        let lowered = lower_with_report(
-            &super::Parts {
-                native: &native,
-                p: &p,
-                st: &st,
-                io: &stage_io,
-                res: &res,
-                inputs: Vec::new(),
-                outputs: Vec::new(),
-                prims: Vec::new(),
-                mesh_stride: 0,
-            },
-            false,
-        )
-        .expect("lower");
+        TEST_HOST_AMD.set(Some(true));
+        let d_amd = lower_test_program(&native, false);
+        assert_eq!(d_amd.rets, 1, "expected single natural ret void without abort_block on AMD");
+        let (_phi_id, cmp_id, _pred) = find_counter_phi_and_limit_cmp(&d_amd, None, false);
+        let feeds_branch = d_amd.cond_brs.iter().any(|br| {
+            matches!(
+                d_amd.insts.get(&br.cond),
+                Some(DecodedInst::Bin(op, a, b))
+                    if (*op == Bin::And as u64 || *op == Bin::Or as u64)
+                        && ((*b == cmp_id && !d_amd.consts.contains_key(a))
+                            || (*a == cmp_id && !d_amd.consts.contains_key(b)))
+            )
+        });
+        assert!(
+            feeds_branch,
+            "expected pre-latch phi < limit comparison to combine with original condition in CondBr"
+        );
 
-        let d = decode_dxil(&lowered.dxil);
-        assert_eq!(d.rets, 1, "expected single natural ret void without abort_block");
+        TEST_HOST_AMD.set(Some(false));
+        let d_other = lower_test_program(&native, false);
+        assert_eq!(
+            d_other.rets, 2,
+            "expected non-AMD hosts to preserve abort_block() semantics by default"
+        );
+    }
 
-        let (_phi_id, cmp_id, _pred) = find_counter_phi_and_4096_cmp(&d, None);
+    #[test]
+    fn empty_jump_latch_loop_compares_next_against_limit() {
+        let _guard = ResetHostAmd;
+        TEST_HOST_AMD.set(Some(true));
+        let native = build_jump_latch_loop_program(false, false);
+        let d = lower_test_program(&native, false);
+        assert_eq!(d.rets, 1, "expected single natural ret void for empty jump-latch loop");
+        let (_phi_id, cmp_id, _pred) = find_counter_phi_and_limit_cmp(&d, None, true);
         let feeds_branch = d.cond_brs.iter().any(|br| {
             matches!(
                 d.insts.get(&br.cond),
@@ -17946,44 +18052,38 @@ mod loop_limit_tests {
         });
         assert!(
             feeds_branch,
-            "expected pre-latch phi < 4096 comparison to combine with original condition in CondBr"
+            "expected empty jump-latch loop to compare next < limit in predecessor CondBr"
+        );
+    }
+
+    #[test]
+    fn pred_with_back_edge_keeps_abort_block() {
+        let _guard = ResetHostAmd;
+        TEST_HOST_AMD.set(Some(true));
+        let native = build_jump_latch_loop_program(true, true);
+        let d = lower_test_program(&native, false);
+        assert!(
+            d.rets >= 1,
+            "expected predecessor with back-edge on other arm to keep abort_block fallback"
         );
     }
 
     #[test]
     fn jump_latch_loop_report_gates_on_original_condition_and_limit() {
-        let native = build_jump_latch_while_loop_program();
-        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
-        let st = structure::structure(&p).expect("structure");
-        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
-            .expect("resource::track");
-        let stage_io = io::raise(&p, &native).expect("io::raise");
-        let lowered = lower_with_report(
-            &super::Parts {
-                native: &native,
-                p: &p,
-                st: &st,
-                io: &stage_io,
-                res: &res,
-                inputs: Vec::new(),
-                outputs: Vec::new(),
-                prims: Vec::new(),
-                mesh_stride: 0,
-            },
-            true,
-        )
-        .expect("lower");
-
-        let d = decode_dxil(&lowered.dxil);
-        let (_phi_id, cmp_id, cmp_pred) = find_counter_phi_and_4096_cmp(&d, Some(pred::IUGE));
-        assert_eq!(cmp_pred, pred::IUGE, "expected phi >= 4096 compare for report guard");
+        let _guard = ResetHostAmd;
+        TEST_HOST_AMD.set(Some(true));
+        let native = build_jump_latch_loop_program(true, false);
+        let d = lower_test_program(&native, true);
+        let (_phi_id, cmp_id, cmp_pred) =
+            find_counter_phi_and_limit_cmp(&d, Some(pred::IUGE), false);
+        assert_eq!(cmp_pred, pred::IUGE, "expected phi >= limit compare for report guard");
 
         // Locate the conditional branch whose target block emits the loop report's
         // `rawBufferStore` (noting `createHandleFromHeap` may be hoisted to entry)
-        // and whose guard combines `phi >= 4096` with the loop continuation condition.
+        // and whose guard combines `phi >= limit` with the loop continuation condition.
         assert!(
             d.cond_brs.iter().all(|br| br.cond != cmp_id),
-            "report guard must not branch on bare `phi >= 4096` without original condition"
+            "report guard must not branch on bare `phi >= limit` without original condition"
         );
         let report_br = d
             .cond_brs
@@ -17995,7 +18095,7 @@ mod loop_limit_tests {
                         if *op == Bin::And as u64 && (*a == cmp_id || *b == cmp_id)
                 )
             })
-            .expect("expected conditional branch guarding loop report with `And(want_loop, phi >= 4096)`");
+            .expect("expected conditional branch guarding loop report with `And(want_loop, phi >= limit)`");
         assert!(
             d.block_calls
                 .get(&report_br.t)
