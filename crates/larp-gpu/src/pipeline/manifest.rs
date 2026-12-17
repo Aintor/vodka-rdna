@@ -122,6 +122,14 @@ const RUNTIME_ONLY: [&str; 68] = [
     "LARP_WAIT_SPIN_US",
     "LARP_PIPELINE_EXE_HASH_FROM",
 ];
+/// Startup allocation and retention policies never change shader input.
+const UPLOAD_RUNTIME_ONLY: &[&str] = &[
+    "LARP_UPLOAD_PREWARM",
+    "LARP_UPLOAD_ADAPTIVE",
+    "LARP_UPLOAD_CHUNKED",
+    "LARP_UPLOAD_EXACT_MAX",
+    "LARP_UPLOAD_LARGE_RETAIN",
+];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
 
@@ -613,6 +621,7 @@ fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();
     (key.starts_with("LARP_") || key.starts_with("VKD3D_"))
         && !RUNTIME_ONLY.contains(&key.as_str())
+        && !UPLOAD_RUNTIME_ONLY.contains(&key.as_str())
         && !RUNTIME_ONLY_PREFIXES.iter().any(|prefix| key.starts_with(prefix))
 }
 
@@ -680,6 +689,11 @@ mod tests {
     #[test]
     fn the_environment_leaves_out_runtime_knobs() {
         let vars = [
+            "LARP_UPLOAD_PREWARM",
+            "LARP_UPLOAD_ADAPTIVE",
+            "LARP_UPLOAD_CHUNKED",
+            "LARP_UPLOAD_EXACT_MAX",
+            "LARP_UPLOAD_LARGE_RETAIN",
             "LARP_UPLOAD_ARENA_SHARED", "LARP_UPLOAD_ARENA_AHEAD", "LARP_HEAP_GROW_ONE", "LARP_UPLOAD_HEAP_RETAIN",
             "LARP_ASYNC_RESIDENT", "LARP_MIPS_READ_POOL", "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH",
             "LARP_PRELOAD", "LARP_PRELOAD_FLUSH_S", "LARP_KEEP_GRAPHICS_PIPELINES", "LARP_KEEP_DRAWN_PIPELINES",
