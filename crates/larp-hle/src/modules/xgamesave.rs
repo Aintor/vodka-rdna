@@ -122,6 +122,39 @@ fn saves_lock() -> Turn {
     Turn
 }
 
+// Snapshot the ticket boundary, including the write already popped by the worker.
+// Even reacquiring the mutex after a condvar timeout could block at shutdown.
+fn drain(timeout: std::time::Duration) -> bool {
+    use std::sync::TryLockError;
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let mut target = None;
+    loop {
+        let state = match SAVES.try_lock() {
+            Ok(state) => Some(state),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(state) = state {
+            if state.serving >= *target.get_or_insert(state.next) {
+                return true;
+            }
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+}
+
+pub(super) fn drain_on_exit() {
+    if !drain(std::time::Duration::from_secs(5)) {
+        tracing::warn!("game save drain timed out after 5s; pending saves may be lost");
+    }
+}
+
 struct WorkerGuard;
 
 impl Drop for WorkerGuard {
@@ -157,7 +190,7 @@ fn save_worker() {
         // Release the lock before running the completion callback; a callback
         // that takes saves_lock() again must not deadlock with this turn.
         drop(turn);
-        // Publish before the next turn; a bad completion must not stop later jobs.
+        // Publish after releasing the turn; a bad completion must not stop later jobs.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| complete(hr)));
     }
 }
@@ -646,7 +679,10 @@ fn queued_submits_own_their_data_and_precede_reads_and_deletes() {
     assert_eq!(XAsyncGetStatus(first, false), E_PENDING);
     assert_eq!(XAsyncGetStatus(second, false), E_PENDING);
     assert!(!c.dir.exists());
+    assert!(!drain(std::time::Duration::from_millis(10)));
     drop(busy);
+    assert!(drain(std::time::Duration::from_secs(5)));
+    assert!(c.dir.exists());
 
     let result = read(&c, None);
     assert_eq!(XAsyncGetStatus(first, true), S_OK);
@@ -1149,11 +1185,41 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
     }
 }
 
+fn spawn_failed(state: std::sync::MutexGuard<'_, Saves>, block: *mut AsyncBlock) -> HRESULT {
+    drop(state);
+    xasync::finished(block, (&raw const SUBMIT).cast(), NO_ACCESS)
+}
+
+#[test]
+fn spawn_failure_allows_immediate_callback_to_reenter_saves() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    extern "system" fn callback(_: *mut AsyncBlock) {
+        let _turn = saves_lock();
+        CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+    let mut queue = std::ptr::null();
+    assert_eq!(xasync::XTaskQueueCreate(0, 3, &mut queue), S_OK);
+    let mut block = AsyncBlock {
+        queue, context: std::ptr::null_mut(), callback: Some(callback), internal: [0; 4],
+    };
+    assert_eq!(spawn_failed(saves(), &raw mut block), S_OK);
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(submit_result(&OBJECT, &raw mut block), NO_ACCESS);
+    xasync::XTaskQueueCloseHandle(queue);
+}
+
+#[test]
+fn drain_times_out_even_with_the_queue_locked() {
+    let _locked = saves();
+    assert!(!drain(std::time::Duration::from_millis(10)));
+}
+
 fn async_gamesave() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        // On by default; only 0 selects the old synchronous path.
-        larp_core::switch::word("LARP_ASYNC_GAMESAVE", &["0"]).is_none()
+        larp_loader::set_before_detach(drain_on_exit);
+        larp_core::switch::word("LARP_ASYNC_GAMESAVE", &["0", "off", "false", "no"]).is_none()
     })
 }
 
@@ -1170,8 +1236,7 @@ extern "system" fn submit_async(_: This, update: *const Update, block: *mut Asyn
     if !state.worker {
         // Fail before registering the block or reserving a ticket; later calls can retry.
         if std::thread::Builder::new().name("game-save".into()).spawn(save_worker).is_err() {
-            xasync::finished(block, identity, NO_ACCESS);
-            return NO_ACCESS;
+            return spawn_failed(state, block);
         }
         state.worker = true;
     }
