@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.4.2-pre.2 — CPU-sized compile workers, launcher CPU display, memory savings from the jaxe fork, RX 9000 memory tuning
+
+Everything merged into main after 1.4.2-pre.1.
+
+- **Compile workers sized by CPU model (#236)**: a new CPU profile (`larp_core::cpu`) reads the CPU's vendor, family and model, core design (Zen 1 to Zen 5, Intel Skylake to Arrow Lake), performance and efficiency cores and SMT (`GetLogicalProcessorInformationEx`), and rates its compute in Zen 3 core equivalents. Pipeline workers (while the game runs, at the start menu, and in play) and `prepare-shaders` / `translate` threads now come from it instead of the logical processor count alone:
+  - A hybrid Intel CPU leaves 4 performance-core threads to the game and compiles on the rest.
+  - In play, background compiles are capped by compute (1 to 4; 2 on a 6-core Zen 3, as before), with one more on a hybrid with 4 or more efficiency cores.
+  - Shader preparation uses every thread on a CPU fast enough per core, three quarters on an older one.
+  - Every count stays at 24 or fewer; the RAM cap (#239) and the limit of 8 on AMD cards still apply.
+  - A CPU it does not recognise keeps the old counts, and `LARP_CPU_PROFILE=off` forces them. `LARP_IN_WORLD_PIPELINE_WORKERS` and `LARP_PIPELINE_WORKERS` still override.
+- **Launcher shows the CPU (#236)**: Play shows the CPU model, its compute class (entry-level, mid-range, high-end or enthusiast) and figure beside the GPU, with the core design and P/E cores in the tooltip, and the session log records them. Simplified and Traditional Chinese labels.
+- **Memory savings from the jaxe fork (#233)**:
+  - **Packed small copies** on AMD cards with under 17 GiB budget: copies of 192 KiB or less go four to a 256 KiB heap instead of one committed buffer each (`LARP_PACK_COPIES=1/0`).
+  - **Residency priorities**: under VRAM pressure Windows evicts streamed textures and upload memory first, render targets and UAV buffers last (`LARP_RESIDENCY_PRIORITY=0` turns it off).
+  - Alias-pool host copies share memory on cards up to 16 GB (was 10 GB).
+  - The pager no longer scales down categories of 64 MiB or less (that stopped the map from finishing loading), and on cards under 10 GB its automatic target stays at a quarter of the card's memory or more (at most 1536 MiB).
+  - **Memory saver** on PCs with 24 GiB of RAM or less: idle loose copies are let go after 5 s / 3 s instead of 10 s / 5 s (`LARP_MEMORY_SAVER=1/0`).
+  - **BCPack decoded in 256-block strips** into a fixed 8 KiB buffer, no longer the whole mip's records (1.5–2× its size). Output is byte-identical; the decoded-texture cache rebuilds once.
+- **Tiered kept-mip store (#233, opt-in)**: `LARP_SMART_TRIM=1` frees at most max(heaps/4, 256 MiB) per trim and drops textures of 256 KiB or less last; `LARP_VIEW_RESIDENCY=1` drops fine textures unseen for 60 frames while keeping coarse bands, probe and small textures. With both off the store behaves as before.
+- **RX 9000 memory tuning on by default (#233)**: on an RDNA 4 card, Play sets `LARP_SMART_TRIM=1` and `LARP_VIEW_RESIDENCY=1`; the player's own environment or custom variables still win. PC Setup has a "Memory tuning (RX 9000)" row.
+
 ## 1.4.2-pre.1 — Zen 5 build, cache-v06 packfiles, VRAM paging-stall guards, menu input during startup compile, Photo Mode screenshots
 
 Everything merged into main after 1.4.1.
