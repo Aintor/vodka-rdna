@@ -565,8 +565,13 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   frame_rate: [
     { value: 'default', label: 'Auto' },
     { value: '20', label: '20' },
+    { value: '25', label: '25' },
     { value: '30', label: '30' },
+    { value: '35', label: '35' },
     { value: '40', label: '40' },
+    { value: '45', label: '45' },
+    { value: '50', label: '50' },
+    { value: '55', label: '55' },
     { value: '60', label: '60' },
   ],
   upscaler: [

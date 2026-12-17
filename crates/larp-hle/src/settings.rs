@@ -62,6 +62,14 @@ struct Opt {
 }
 
 impl Opt {
+    // Install saved and live caps through the same path. A return to "title"
+    // removes the persistent cap even if the title currently requests 30 fps.
+    fn sync_fps_cap(&self) {
+        if self.def.key == "frame_rate" {
+            larp_gpu::frame::set_fps_cap(self.written().map(|v| v.round() as u32));
+        }
+    }
+
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
         self.env
@@ -510,6 +518,7 @@ pub fn load(path: PathBuf) {
     }
     for o in &mut opts {
         o.running = o.wanted;
+        o.sync_fps_cap();
         ours(o.def.target, o.written());
     }
     let set: Vec<String> = opts
@@ -1168,6 +1177,7 @@ pub unsafe fn asking(manager: usize) {
             continue;
         };
         o.running = pick;
+        o.sync_fps_cap();
         if o.def.target == Target::DrawScale {
             recalc_draw_scale = true;
             given.push(format!(
@@ -1269,6 +1279,24 @@ mod tests {
         let def = SETTINGS.iter().find(|s| s.key == BLUR_SCALE_KEY).unwrap();
         assert!(matches!(def.target, Target::Field { kind: Kind::F32, .. }));
         assert_eq!(def.when, When::Now);
+    }
+
+    #[test]
+    fn saved_fps_choices_and_environment_use_the_same_rate() {
+        let def = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
+        let mut opt = Opt { def, wanted: None, running: None, queued: None, title: Some(30.0), env: None };
+        assert_eq!(def.choices.len(), 9);
+        for fps in (20..=60).step_by(5) {
+            opt.running = parse(def, &fps.to_string()).unwrap();
+            assert_eq!(opt.written(), Some(f64::from(fps)));
+        }
+        opt.running = parse(def, "45").unwrap();
+        opt.env = Some(("40".into(), 40.0));
+        assert_eq!(opt.written(), Some(40.0));
+        opt.env = None;
+        assert_eq!(opt.written(), Some(45.0));
+        opt.running = parse(def, "default").unwrap();
+        assert_eq!(opt.written(), None);
     }
 
     #[test]
