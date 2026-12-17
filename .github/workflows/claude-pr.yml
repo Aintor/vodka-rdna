@@ -200,6 +200,10 @@ jobs:
           # Outside contributors have no write access: review them anyway.
           # Claude can only read, and comment on and label this pull request.
           allowed_non_write_users: "*"
+          # The action skips forks' pull requests unless told otherwise. Safe
+          # here: the base branch is checked out, the fork's code never runs,
+          # and the tools above can only read, comment and label.
+          allow_fork_prs: "true"
           # The sweep starts reviews of fork pull requests as this bot.
           allowed_bots: "github-actions,github-actions[bot]"
           claude_args: |
@@ -251,16 +255,23 @@ jobs:
             Do not merge, close, or edit the pull request's title, body or code.
 
       # Marks the commit as reviewed, so the sweep does not start it again.
+      # The action can skip itself and still succeed, so the job's status
+      # alone proves nothing: a finished review leaves one of the labels,
+      # which the step before the review removed.
       - name: Record the review on the commit
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ needs.pr.outputs.number }}
           SHA: ${{ needs.pr.outputs.sha }}
           OUTCOME: ${{ job.status }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [[ "$OUTCOME" == "success" ]]; then state=success desc="Claude review posted"
-          else state=error desc="Claude review did not finish: run it again by hand"; fi
+          labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")' || true)
+          if [[ "$OUTCOME" != "success" ]]; then state=error desc="Claude review did not finish: run it again by hand"
+          elif [[ ",$labels," != *",claude-approved,"* && ",$labels," != *",claude-changes-requested,"* ]]; then
+            state=error desc="Claude set no verdict (skipped?): run it again by hand"
+          else state=success desc="Claude review posted"; fi
           gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$state" \
             -f context=claude-review -f description="$desc" -f target_url="$URL" >/dev/null
 
