@@ -58,8 +58,12 @@ on:
 permissions:
   contents: read
 
+# A workflow_run is keyed on the repository and branch it ran for: forks'
+# branches are often `main` or `patch-1`, and by name alone two forks' runs,
+# or a fork's and the sweep after a push to main, would cancel each other.
+# A newer push to the same branch still cancels the older commit's run.
 concurrency:
-  group: claude-pr-${{ github.event.pull_request.number || inputs.pr || github.event.workflow_run.head_branch || 'sweep' }}
+  group: claude-pr-${{ github.event.pull_request.number || inputs.pr || (github.event.workflow_run && format('run-{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch)) || 'sweep' }}
   cancel-in-progress: true
 
 jobs:
@@ -84,9 +88,17 @@ jobs:
           while read -r n sha; do
             [[ -n "$n" ]] || continue
             (( started < 5 )) || { echo "5 started; the rest wait for the next sweep"; break; }
-            seen=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/statuses" \
-              --jq '[.[] | select(.context == "claude-review")] | length')
-            (( seen == 0 )) || continue
+            # The latest claude-review status (the API lists newest first).
+            # A run cancelled between its jobs can leave `pending` for good:
+            # past the jobs' own time-outs, take it as never started.
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/statuses" \
+              --jq '[.[] | select(.context == "claude-review")] | first // empty | "\(.state) \(.updated_at)"')
+            if [[ -n "$latest" ]]; then
+              read -r state at <<< "$latest"
+              [[ "$state" == "pending" ]] || continue
+              (( $(date -u +%s) - $(date -u -d "$at" +%s) > 45 * 60 )) || continue
+              echo "#$n at ${sha:0:7} has been pending since $at: starting it again"
+            fi
             echo "starting a review of #$n at ${sha:0:7}"
             # Pending at once, so the next sweep does not start it twice.
             gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=pending \
