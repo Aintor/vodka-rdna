@@ -115,7 +115,11 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), Stri
 }
 
 fn replacements() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    // Read when the script runs, not with env!(): cargo reuses a build script compiled in another worktree that
+    // shares the target folder, and env!() would still name that worktree (a release build then looked for
+    // third-party sources in a deleted one).
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let repo = PathBuf::from(manifest).join("..").join("..");
     let shaders = repo.join("shaders");
     let sources = shaders.join("replace");
     let out = repo.join("target").join("shader-replace");
