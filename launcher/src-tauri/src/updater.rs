@@ -702,23 +702,14 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     let (launcher_bytes, installed_vodka_exe) = apply_archive(archive_file, &install_dir)?;
     drop(temp);
 
-    // Migrate saved launcher-config.json from legacy larp.exe -> vodka.exe if applicable,
-    // and clear cached shaders/pipelines so the updated build recompiles them before Play.
-    let cache_dir = match Config::load(base) {
-        Ok(mut cfg) => {
-            if installed_vodka_exe
-                && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir))
-            {
-                let _ = cfg.save(base);
-            }
-            if cfg.paths.cache_dir.as_os_str().is_empty() {
-                base.join("cache")
-            } else {
-                cfg.paths.cache_dir
-            }
-        }
-        Err(_) => base.join("cache"),
-    };
+    // The runtime validates cache entries against shader and pipeline inputs.
+    // Keep the player's caches when migrating an older executable path.
+    if installed_vodka_exe
+        && let Ok(mut cfg) = Config::load(base)
+        && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir))
+    {
+        let _ = cfg.save(base);
+    }
     if installed_vodka_exe {
         // Best-effort cleanup of stale larp.exe when vodka.exe is now installed alongside it.
         let legacy = install_dir.join("larp.exe");
@@ -726,15 +717,6 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
             let _ = fs::remove_file(&legacy);
         }
     }
-    emit_progress(
-        app,
-        "installing",
-        "Clearing shader and pipeline cache for recompilation…",
-        0,
-        None,
-    );
-    process::mark_recompile_after_update(base, &cache_dir, &info.latest_version);
-
     let mut relaunch_target = current_exe.clone();
     if let Some(new_launcher) = launcher_bytes {
         self_replace_executable(&current_exe, &new_launcher)?;
@@ -853,6 +835,31 @@ mod tests {
             zw.write_all(bytes).unwrap();
         }
         zw.finish().unwrap();
+    }
+
+    #[test]
+    fn release_archive_cannot_replace_local_shader_and_pipeline_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("release.zip");
+        let shader = "cache/shaders/partial.bin";
+        let pipelines = "cache/pipelines/created-pipelines.bin";
+        for path in [shader, pipelines] {
+            let file = dir.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"local").unwrap();
+        }
+        release_zip(&zip, &[
+            ("vodka.exe", b"updated"),
+            ("pipelines-list/created-pipelines.bin", b"shipped"),
+            (shader, b"foreign"),
+            (pipelines, b"foreign"),
+        ]);
+        let (_, installed) = apply_archive(File::open(zip).unwrap(), dir.path()).unwrap();
+        assert!(installed);
+        assert_eq!(fs::read(dir.path().join("pipelines-list/created-pipelines.bin")).unwrap(), b"shipped");
+        for path in [shader, pipelines] {
+            assert_eq!(fs::read(dir.path().join(path)).unwrap(), b"local");
+        }
     }
 
     #[test]

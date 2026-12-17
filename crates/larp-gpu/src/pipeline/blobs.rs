@@ -1430,6 +1430,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_shader_correction_changes_only_blobs_using_that_shader() {
+        let graphics = |pixel: &[u8]| name("graphics", b"root", &[b"vertex", pixel], "state");
+        let before = [graphics(b"original"), graphics(b"other")];
+        let after = [graphics(b"corrected"), graphics(b"other")];
+        assert_ne!(before[0], after[0]);
+        assert_eq!(before[1], after[1]);
+        assert_ne!(after[0], name("graphics", b"new root", &[b"vertex", b"corrected"], "state"));
+        assert_ne!(after[0], name("graphics", b"root", &[b"vertex", b"corrected"], "new state"));
+    }
+
+    #[test]
     fn scan_uses_metadata_and_load_validates_payload() -> std::io::Result<()> {
         let root = std::env::temp_dir().join(format!("larp-blob-scan-{}", std::process::id()));
         std::fs::create_dir(&root)?;
