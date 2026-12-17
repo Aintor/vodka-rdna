@@ -508,6 +508,19 @@ fn clear_shader_and_pipeline_cache(cache_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+fn clear_shader_cache_best_effort(cache_dir: Option<&Path>) -> bool {
+    let Some(cache_dir) = cache_dir else {
+        return false;
+    };
+    match clear_shader_and_pipeline_cache(cache_dir) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("Could not clear shader cache; continuing update: {error:#}");
+            false
+        }
+    }
+}
+
 fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
     let parent = dest
         .parent()
@@ -731,18 +744,31 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
             if installed_vodka_exe && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir)) {
                 let _ = cfg.save(base);
             }
-            if cfg.paths.cache_dir.as_os_str().is_empty() {
+            Some(if cfg.paths.cache_dir.as_os_str().is_empty() {
                 base.join("cache")
             } else {
                 cfg.paths.cache_dir
-            }
+            })
         }
-        Err(error) if clear_cache => return Err(error).context("Reading launcher config to clear shader cache"),
-        Err(_) => base.join("cache"),
+        Err(error) if clear_cache => {
+            eprintln!(
+                "Could not read launcher config; continuing update without clearing shader cache: {error:#}"
+            );
+            None
+        }
+        Err(_) => None,
     };
     if clear_cache {
         emit_progress(app, "installing", "Clearing shader and pipeline cache (requested)…", 0, None);
-        clear_shader_and_pipeline_cache(&cache_dir)?;
+        if !clear_shader_cache_best_effort(cache_dir.as_deref()) {
+            emit_progress(
+                app,
+                "installing",
+                "Could not clear shader cache; continuing update (see launcher log).",
+                0,
+                None,
+            );
+        }
     }
     if installed_vodka_exe {
         // Best-effort cleanup of stale larp.exe when vodka.exe is now installed alongside it.
@@ -798,6 +824,15 @@ mod tests {
         assert!(!dir.path().join("pipelines").exists());
         assert!(dir.path().join("dstorage/entry.bin").is_file());
         assert!(dir.path().join("images/entry.bin").is_file());
+    }
+
+    #[test]
+    fn failed_opt_in_cache_clear_is_non_fatal() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("pipelines"), b"not a directory").unwrap();
+
+        assert!(!clear_shader_cache_best_effort(Some(dir.path())));
+        assert!(!clear_shader_cache_best_effort(None));
     }
 
     #[test]
