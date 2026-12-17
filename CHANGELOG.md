@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.4.2-pre.3 — no colour blotches after menus, saves off the game thread, newest AMD driver shown, opt-in FSR frame pacing
+
+Everything merged into main after 1.4.2-pre.2.
+
+- **No colour blotches after the pause menu, map, phone or Alt+Tab (#271, #106, #231, #242)**: on AMD, ray tracing was held back for 60 frames after any stretch without it. Closing a menu then showed coloured blotches over the scene and no sun shadows for about a second. The hold now starts again only after a loading screen (the title builds or rehydrates 256 or more bottom levels during the gap). The first tracing frames on entering the world are still held. `LARP_RT_HOLD_FRAMES=0` still turns it off.
+- **Game saves off the game thread (#243, #234)**: autosaves are written by a worker thread, not the title's, removing 300–1400 ms hitches. Reads, deletes and synchronous saves still wait for the writes before them.
+- **Launcher shows the newest AMD driver (#244, #124)**: with several registry entries for one card, the launcher kept the last one it read, sometimes an old driver. It now keeps the highest version.
+- **Descriptor locks (#204, #203)**: 4,096 writer stripes instead of 64, and readers that meet a writer wait on its address instead of spinning (`LARP_DESCRIPTOR_PARK=0` turns the waiting off).
+- **Pipeline work**:
+  - Replay reuses the shader hashes and buffers the reader already made instead of hashing and copying them again (#256).
+  - Drawn and unseen pipelines are preloaded with separate RAM checks, so one group no longer gets past the other's floor (#259).
+  - A pipeline released by a worker is no longer queued again for a background warm-up; a draw still gets it (#247).
+- **Memory**:
+  - Released resources retire their staged views at once instead of at the next sweep (#166, from LarpCity and VODKA).
+  - Under card memory pressure, pooled list scratch chunks and constant slabs idle for a second or more are let go (#260; `LARP_TRIM_LIST_BUFFERS=0` turns it off).
+  - The texture heaps' growth check counts copies admitted since the last memory sample (#249; `LARP_GROW_COUNTS_COPIES=0` turns it off).
+- **Frame rate cap (#251)**: a chosen frame cap (or `LARP_FRAME_RATE`) now keeps applying after the live override ends. Choosing the title's rate clears it. The menus offer 20 to 60 in steps of 5.
+- **Opt-in** (off unless set):
+  - `LARP_FG_PACING=adaptive` with `LARP_FSR_FG_PROXY=0`: manual FSR 2× frame generation spaces each generated frame and its original by the GPU's completion period, on a queue of its own (#250).
+  - `LARP_MIP_EARLY=1`: a helper thread records independent texture uploads before submission (#257).
+  - `LARP_UPLOAD_LARGE_RETAIN=1`: after a burst, smaller idle upload heaps are retired first (#254).
+- **Launcher**: the wordmark credits skuza and VGLALALA (#270).
+- **Build**: build scripts read `CARGO_MANIFEST_DIR` when they run, so a build in a second worktree no longer looks for sources in the first (#240).
+
 ## 1.4.2-pre.2 — CPU-sized compile workers, launcher CPU display, memory savings from the jaxe fork, RX 9000 memory tuning
 
 Everything merged into main after 1.4.2-pre.1.
