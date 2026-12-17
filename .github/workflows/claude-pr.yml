@@ -189,11 +189,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR: ${{ needs.pr.outputs.number }}
         run: |
+          # Only labels set after this moment count as this run's verdict.
+          echo "REVIEW_START=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
           gh label create claude-approved --color 0e8a16 --force --repo "$GITHUB_REPOSITORY" >/dev/null
           gh label create claude-changes-requested --color d73a4a --force --repo "$GITHUB_REPOSITORY" >/dev/null
           gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label claude-approved,claude-changes-requested || true
 
-      - uses: anthropics/claude-code-action@v1
+      # Pinned: the fork safety below was checked in this commit's source.
+      # A prompt on these events selects agent mode (src/modes/detector.ts),
+      # and agent mode never checks out or fetches the pull request's head
+      # (src/modes/agent/index.ts); only tag mode does. Recheck both before
+      # moving the pin.
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -201,8 +208,9 @@ jobs:
           # Claude can only read, and comment on and label this pull request.
           allowed_non_write_users: "*"
           # The action skips forks' pull requests unless told otherwise. Safe
-          # here: the base branch is checked out, the fork's code never runs,
-          # and the tools above can only read, comment and label.
+          # here: only the base commit is in the workspace (the checkout above,
+          # and agent mode checks out nothing), so the fork's code, .claude/
+          # and CLAUDE.md never load; the tools can only read, comment and label.
           allow_fork_prs: "true"
           # The sweep starts reviews of fork pull requests as this bot.
           allowed_bots: "github-actions,github-actions[bot]"
@@ -257,7 +265,8 @@ jobs:
       # Marks the commit as reviewed, so the sweep does not start it again.
       # The action can skip itself and still succeed, so the job's status
       # alone proves nothing: a finished review leaves one of the labels,
-      # which the step before the review removed.
+      # which the step before the review removed, set by this workflow's bot
+      # during this run (not by a person by hand).
       - name: Record the review on the commit
         if: always()
         env:
@@ -268,8 +277,15 @@ jobs:
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")' || true)
+          ours=""
+          if [[ -n "${REVIEW_START:-}" ]]; then
+            ours=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/events" --paginate --jq '.[]
+              | select(.event == "labeled" and .actor.login == "github-actions[bot]"
+                and (.label.name == "claude-approved" or .label.name == "claude-changes-requested")
+                and .created_at >= env.REVIEW_START) | .label.name' || true)
+          fi
           if [[ "$OUTCOME" != "success" ]]; then state=error desc="Claude review did not finish: run it again by hand"
-          elif [[ ",$labels," != *",claude-approved,"* && ",$labels," != *",claude-changes-requested,"* ]]; then
+          elif [[ -z "$ours" || ( ",$labels," != *",claude-approved,"* && ",$labels," != *",claude-changes-requested,"* ) ]]; then
             state=error desc="Claude set no verdict (skipped?): run it again by hand"
           else state=success desc="Claude review posted"; fi
           gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$state" \
