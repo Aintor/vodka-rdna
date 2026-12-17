@@ -14,7 +14,47 @@ pub struct Hardware {
     pub min_amd_driver: &'static str,
     pub max_preset: &'static str,
     pub logical_cores: usize,
+    pub cpu: Cpu,
     pub os: String,
+}
+
+/// The CPU as the game sizes its pipeline and shader compile workers by
+/// (`larp_core::cpu`): name, core design, cores and compute class.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cpu {
+    /// The marketing name, `None` when the CPU reports none.
+    pub name: Option<String>,
+    /// The core design (`Zen4`, `AlderLake`, `Unknown`).
+    pub arch: String,
+    pub p_cores: usize,
+    pub e_cores: usize,
+    pub threads: usize,
+    /// Throughput in Zen 3 core equivalents, one decimal.
+    pub compute: f32,
+    /// `low`, `mid`, `high` or `enthusiast`.
+    pub tier: &'static str,
+}
+
+pub fn cpu() -> Cpu {
+    use larp_core::cpu::Tier;
+    let p = larp_core::cpu::profile();
+    let compute = p.compute();
+    let t = &p.topology;
+    Cpu {
+        name: (!p.brand.is_empty()).then(|| p.brand.clone()),
+        arch: format!("{:?}", p.arch),
+        p_cores: t.p_cores,
+        e_cores: t.e_cores,
+        threads: t.logical,
+        compute: (compute.total() * 10.0).round() / 10.0,
+        tier: match compute.tier() {
+            Tier::Low => "low",
+            Tier::Mid => "mid",
+            Tier::High => "high",
+            Tier::Enthusiast => "enthusiast",
+        },
+    }
 }
 
 #[cfg(windows)]
@@ -193,6 +233,7 @@ pub fn detect() -> Hardware {
         min_amd_driver: MIN_AMD_DRIVER_STR,
         max_preset,
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
+        cpu: cpu(),
         os,
     }
 }
@@ -209,6 +250,7 @@ pub fn detect() -> Hardware {
         min_amd_driver: MIN_AMD_DRIVER_STR,
         max_preset: presets::Tier::Low.id(),
         logical_cores: std::thread::available_parallelism().map_or(1, usize::from),
+        cpu: cpu(),
         os: std::env::consts::OS.to_owned(),
     }
 }

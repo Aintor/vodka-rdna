@@ -872,13 +872,19 @@ impl Runner {
             output.log_only(&format!(
                 "==================== SESSION START (unix={unix_now}) ====================\n\
                  launcher: {} (build {})\n\
-                 hardware: gpu={} (VRAM {}) | cores={} | os={}\n\
+                 hardware: gpu={} (VRAM {}) | cores={} | cpu={} ({}, {}P+{}E, compute {:.1}, {}) | os={}\n\
                  options: console={} res={} diag={} async_compute={} lazy_pipelines={} workers={} weather_fix={} mfg={}",
                 env!("CARGO_PKG_VERSION"),
                 env!("VODKA_BUILD_ID"),
                 hw.gpu.as_deref().unwrap_or("unknown"),
                 vram,
                 hw.logical_cores,
+                hw.cpu.name.as_deref().unwrap_or("unknown"),
+                hw.cpu.arch,
+                hw.cpu.p_cores,
+                hw.cpu.e_cores,
+                hw.cpu.compute,
+                hw.cpu.tier,
                 hw.os,
                 config.launch.console,
                 config.launch.resolution,
