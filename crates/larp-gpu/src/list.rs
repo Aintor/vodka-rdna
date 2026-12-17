@@ -2474,6 +2474,43 @@ fn count_draw() {
     crate::framewaits::happened(crate::framewaits::Then::Draw);
 }
 
+// Validate against the resource named by the title before looking up a
+// shadow by address. A neighboring resource can also have a valid shadow.
+fn indirect_address(base: u64, width: u64, offset: u64, bytes: u64) -> Option<u64> {
+    if !offset.is_multiple_of(4) || offset.checked_add(bytes)? > width {
+        return None;
+    }
+    let address = base.checked_add(offset)?;
+    address.checked_add(bytes)?;
+    Some(address)
+}
+
+#[cfg(test)]
+mod indirect_range_tests {
+    use super::indirect_address;
+
+    #[test]
+    fn mesh_records_must_fit_the_original_buffer() {
+        // The next buffer starts at 0x1020 in the same allocation.
+        assert_eq!(indirect_address(0x1000, 32, 8, 2 * 12), Some(0x1008));
+        assert_eq!(indirect_address(0x1000, 32, 12, 2 * 12), None);
+        assert_eq!(indirect_address(0x1000, 32, 32, 12), None);
+    }
+
+    #[test]
+    fn count_requires_a_complete_aligned_word() {
+        assert_eq!(indirect_address(0x2000, 8, 4, 4), Some(0x2004));
+        assert_eq!(indirect_address(0x2000, 8, 2, 4), None);
+        assert_eq!(indirect_address(0x2000, 7, 4, 4), None);
+    }
+
+    #[test]
+    fn invalid_offsets_cannot_wrap_into_another_buffer() {
+        assert_eq!(indirect_address(0x1000, 32, u64::MAX - 3, 12), None);
+        assert_eq!(indirect_address(u64::MAX - 7, 16, 4, 12), None);
+    }
+}
+
 /// `ExecuteIndirect(signature, max count, arguments, offset, count buffer,
 /// offset)`. The title's signatures (title+0x2479466)
 /// hold one argument each: draw (stride 16), indexed draw (20), dispatch
@@ -2497,15 +2534,27 @@ extern "system" fn execute_indirect(
     let Some((stride, args)) = crate::signature::layout(signature) else {
         return;
     };
-    let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
-    let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
+    if max == 0 {
+        return;
+    }
+    const DISPATCH: u32 = 2;
+    const DISPATCH_SINGLE: u32 = 105;
+    let kind = match args {
+        [[DISPATCH_SINGLE, ..]] => Some(DISPATCH),
+        [[kind, ..]] => Some(*kind),
+        _ => None,
+    };
+    let address = kind.and_then(|kind| {
+        let bytes = crate::indirect::record_bytes(kind, stride, max)?;
+        let (p, width) = crate::resource::buffer_bytes(arguments)?;
+        indirect_address(p as u64, width, offset, bytes)
+    });
+    let counter = crate::resource::buffer_bytes(count)
+        .and_then(|(p, width)| indirect_address(p as u64, width, count_offset, 4));
     let mut ran = false;
-    if let ([[kind, ..]], Some(address)) = (args, address)
+    if let (Some(kind), Some(address)) = (kind, address)
         && (count.is_null() || counter.is_some())
     {
-        const DISPATCH: u32 = 2;
-        const DISPATCH_SINGLE: u32 = 105;
-        let kind = if *kind == DISPATCH_SINGLE { DISPATCH } else { *kind };
         with_state(this, |list, s| {
             ran = s.execute_indirect(list, (kind, stride, max), address, counter);
             if kind != DISPATCH {
@@ -2515,7 +2564,7 @@ extern "system" fn execute_indirect(
     } else {
         #[cfg(feature = "diagnostics")]
         crate::pipeline::note_why(format!(
-            "indirect signature {args:?}: arguments in a buffer {}, count in a buffer {}",
+            "indirect signature {args:?}: valid argument range {}, valid count range {}",
             address.is_some(),
             count.is_null() || counter.is_some()
         ));
