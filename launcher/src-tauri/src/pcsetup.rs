@@ -365,6 +365,52 @@ fn check_gpu(facts: &Facts) -> Check {
     }
 }
 
+/// The game's memory tuning on an RX 9000 (RDNA 4) card
+/// (`hardware::RDNA4_MEMORY_ENV`): on by default there, unless the player
+/// set one of its variables off (custom environment variables first, then
+/// the launcher's own environment). Other AMD cards: off, said as info.
+fn check_memory_tuning(facts: &Facts, custom_env: &std::collections::BTreeMap<String, String>) -> Option<Check> {
+    memory_tuning(facts.vendor, crate::hardware::is_rdna4(Some(facts.vendor), Some(&facts.gpu)), |key| {
+        custom_env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var(key).ok())
+    })
+}
+
+fn memory_tuning(vendor: u32, rdna4: bool, set: impl Fn(&str) -> Option<String>) -> Option<Check> {
+    let title = "Memory tuning (RX 9000)";
+    if vendor != 0x1002 {
+        return None;
+    }
+    if !rdna4 {
+        return Some(Check::new(
+            "memtuning",
+            title,
+            Status::Info,
+            "Off: it is on by default for RX 9000 (RDNA 4) cards only. To try it, add LARP_SMART_TRIM=1 and LARP_VIEW_RESIDENCY=1 to the custom environment variables.",
+        ));
+    }
+    let on = |v: &str| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true");
+    let off = crate::hardware::RDNA4_MEMORY_ENV.iter().any(|(key, _)| set(key).is_some_and(|v| !on(&v)));
+    Some(if !off {
+        Check::new(
+            "memtuning",
+            title,
+            Status::Ok,
+            "On: kept textures are trimmed in steps with small ones kept last, and textures unseen for a second are dropped early (LARP_SMART_TRIM, LARP_VIEW_RESIDENCY).",
+        )
+    } else {
+        Check::new(
+            "memtuning",
+            title,
+            Status::Info,
+            "Turned off in your environment variables (LARP_SMART_TRIM or LARP_VIEW_RESIDENCY set to 0). Remove that to use the RX 9000 default.",
+        )
+    })
+}
+
 fn check_driver(facts: &Facts) -> Option<Check> {
     if facts.vendor == 0x1002 {
         let title = "AMD Adrenalin driver";
@@ -1064,6 +1110,7 @@ pub fn run_checks(config: &Config, root: &Path, base: &Path, console: &str, text
     let exe = &crate::cpu::game_exe(&config.paths.larp_exe, config.launch.cpu_optimized);
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
+    checks.extend(check_memory_tuning(&facts, &config.launch.custom_env));
     checks.extend(check_preset(&facts, console, texture));
     checks.push(check_pagefile(&facts));
     checks.extend(check_nvprofile(&facts, exe, root));
@@ -1294,6 +1341,19 @@ pub fn import_saves(source: &Path, data_dir: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_tuning_is_on_for_rdna4_unless_set_off() {
+        assert!(memory_tuning(0x10de, false, |_| None).is_none());
+        let other = memory_tuning(0x1002, false, |_| None).unwrap();
+        assert_eq!(other.status, Status::Info);
+        let on = memory_tuning(0x1002, true, |_| None).unwrap();
+        assert_eq!((on.id, on.status), ("memtuning", Status::Ok));
+        let on = memory_tuning(0x1002, true, |_| Some("1".into())).unwrap();
+        assert_eq!(on.status, Status::Ok);
+        let off = memory_tuning(0x1002, true, |k| (k == "LARP_VIEW_RESIDENCY").then(|| "0".into())).unwrap();
+        assert_eq!(off.status, Status::Info);
+    }
 
     #[test]
     fn presets_follow_vram() {

@@ -37,6 +37,8 @@ mod hostmem;
 mod hudless;
 mod poolheap;
 mod ownedslab;
+mod copyheaps;
+mod memory_saver;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -113,6 +115,7 @@ pub mod reflex;
 pub mod streamline;
 pub mod regions;
 mod residency;
+mod residency_priority;
 pub mod resource;
 pub mod root;
 pub mod rootsize;

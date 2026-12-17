@@ -611,7 +611,7 @@ fn placement_room() -> u64 {
 
 /// Whether the host copies of the title's alias pool share memory as the
 /// title's resources share pages (`crate::poolheap`): on a card whose
-/// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
+/// budget is under [`ALIAS_SHARE_UNDER`]. Sharing saves memory and nothing else,
 /// so a card with room keeps a host copy of its own for each resource.
 /// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
 pub(crate) fn share_pool() -> bool {
@@ -626,8 +626,36 @@ pub(crate) fn share_pool() -> bool {
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
+        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < ALIAS_SHARE_UNDER)),
     })
+}
+
+/// Whether the small host copies are packed into heaps they share
+/// (`crate::copyheaps`): on an AMD card whose budget is under
+/// [`ALIAS_SHARE_UNDER`] ([`packs_on`]), where a committed buffer of 64 KiB
+/// takes 256 KiB. Packing saves memory and nothing else, so other cards make
+/// each copy committed. `LARP_PACK_COPIES=1` or `0` says it for the run,
+/// whatever the card. (From the jaxe fork, GPL-3.0-or-later.)
+pub(crate) fn pack_copies() -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| match std::env::var("LARP_PACK_COPIES").as_deref() {
+            Ok("1") => Some(true),
+            Ok("0") => Some(false),
+            _ => None,
+        });
+    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        Some(&pack) => pack,
+        None => figures().is_some_and(|f| {
+            *BY_CARD.get_or_init(|| packs_on(crate::host::host().is_some_and(|h| h.is_amd()), f.budget))
+        }),
+    })
+}
+
+/// [`pack_copies`]' rule by the card: an AMD card's, with a budget under
+/// [`ALIAS_SHARE_UNDER`].
+fn packs_on(amd: bool, budget: u64) -> bool {
+    amd && budget < ALIAS_SHARE_UNDER
 }
 
 /// Whether the card's budget is under [`SHARE_UNDER`] (e.g. 8 GB GPUs),
@@ -646,6 +674,13 @@ pub(crate) fn tight_budget() -> bool {
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
 /// size: a card of 10 GB has about 9.)
 const SHARE_UNDER: u64 = 10 << 30;
+
+/// The budget under which the alias pool's host copies share memory
+/// ([`share_pool`]): cards up to 16 GB. On an RX 9070 XT sharing held 650 MB
+/// less on the card and 760 MB less in RAM at the same frame rate (37.6 ->
+/// 38.4 fps, no fault), as measured by the jaxe fork (GPL-3.0-or-later).
+/// [`SHARE_UNDER`] still decides the tight-budget choices.
+const ALIAS_SHARE_UNDER: u64 = 17 << 30;
 
 // What was given up and what went past the target, since the last line.
 const LOOKS: usize = 0;
@@ -757,6 +792,14 @@ mod tests {
             assert_eq!(placement_cap(budget, true), budget / 10 * 8, "budget {} MB", budget >> 20);
             assert_eq!(placement_cap(budget, false), budget / 10 * 8);
         }
+    }
+
+    #[test]
+    fn copies_are_packed_on_amd_cards_up_to_16_gb() {
+        assert!(packs_on(true, 8 * GIB));
+        assert!(packs_on(true, 15 * GIB));
+        assert!(!packs_on(true, 24 * GIB));
+        assert!(!packs_on(false, 8 * GIB));
     }
 
     #[test]

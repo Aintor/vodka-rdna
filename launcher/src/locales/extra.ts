@@ -2,6 +2,10 @@ import type { Language } from '../types'
 
 // Supplemental Simplified Chinese entries for v0.5.5 controls (on top of @megumiss's zh-CN.ts)
 export const zhCNExtra: Record<string, string> = {
+  'Memory tuning (RX 9000)': '显存优化（RX 9000）',
+  'Turned off in your environment variables (LARP_SMART_TRIM or LARP_VIEW_RESIDENCY set to 0). Remove that to use the RX 9000 default.': '已在你的环境变量里关闭（LARP_SMART_TRIM 或 LARP_VIEW_RESIDENCY 设为 0）。删掉这项即可恢复 RX 9000 的默认设置。',
+  'On: kept textures are trimmed in steps with small ones kept last, and textures unseen for a second are dropped early (LARP_SMART_TRIM, LARP_VIEW_RESIDENCY).': '已开启：保留的贴图分批清理，小贴图最后清理；约 1 秒没看到的精细贴图会提前释放（LARP_SMART_TRIM、LARP_VIEW_RESIDENCY）。',
+  'Off: it is on by default for RX 9000 (RDNA 4) cards only. To try it, add LARP_SMART_TRIM=1 and LARP_VIEW_RESIDENCY=1 to the custom environment variables.': '未开启：只在 RX 9000（RDNA 4）显卡上默认开启。想试用的话，在自定义环境变量里加上 LARP_SMART_TRIM=1 和 LARP_VIEW_RESIDENCY=1。',
   'Game Language': '游戏语言',
   'Overrides the in-game text and subtitle language (LARP_GAME_LANGUAGE). Leave on System Default to match Windows.': '覆盖游戏内文本与字幕语言（LARP_GAME_LANGUAGE）。选择“系统默认”以跟随 Windows 区域设置。',
   'F10 Menu Language': 'F10 菜单语言',

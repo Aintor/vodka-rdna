@@ -182,6 +182,8 @@ export interface UpdateProgress {
 export interface Hardware {
   gpu: string | null
   vendorId: number | null
+  /** An AMD RX 9000 (RDNA 4) card: the memory tuning is on by default. */
+  rdna4: boolean
   vramBytes: number | null
   ramBytes: number | null
   amdDriver: string | null
