@@ -1240,9 +1240,38 @@ impl Runner {
 /// by translator inputs and per-program rules, and blobs by host description.
 fn first_start_prepare(root: &Path, cache_dir: &Path) -> bool {
     let fresh = !cache_dir.join("shaders").is_dir();
-    let list = root.join("pipelines-list").join("created-pipelines.bin").is_file()
-        && !cache_dir.join("pipelines").join("created-pipelines.bin").exists();
-    fresh || list
+    let shipped_dir = root.join("pipelines-list");
+    let cache_pipelines = cache_dir.join("pipelines");
+    let list = shipped_file_changed(
+        &shipped_dir.join("created-pipelines.bin"),
+        &cache_pipelines.join("shipped-created-pipelines.bin"),
+    );
+    let quads = shipped_file_changed(
+        &shipped_dir.join("quad-pipelines.txt"),
+        &cache_pipelines.join("shipped-quad-pipelines.txt"),
+    );
+    fresh || list || quads
+}
+
+fn shipped_file_changed(shipped: &Path, adopted: &Path) -> bool {
+    if !shipped.is_file() {
+        return false;
+    }
+    let shipped_bytes = match fs::read(shipped) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("Cannot read shipped pipeline list {}: {error}", shipped.display());
+            return true;
+        }
+    };
+    match fs::read(adopted) {
+        Ok(adopted_bytes) => shipped_bytes != adopted_bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => {
+            eprintln!("Cannot read adopted pipeline list {}: {error}", adopted.display());
+            true
+        }
+    }
 }
 
 /// In the launcher's logs folder after a Play that ended with a GPU device
@@ -1522,7 +1551,16 @@ mod tests {
         assert!(first_start_prepare(&exe_dir, &cache));
         fs::create_dir_all(cache.join("pipelines")).unwrap();
         fs::write(cache.join("pipelines").join("created-pipelines.bin"), b"VICPSOS1").unwrap();
+        fs::write(cache.join("pipelines").join("shipped-created-pipelines.bin"), b"VICPSOS1").unwrap();
+        fs::write(exe_dir.join("pipelines-list").join("quad-pipelines.txt"), b"quad-v1\n").unwrap();
+        fs::write(cache.join("pipelines").join("shipped-quad-pipelines.txt"), b"quad-v1\n").unwrap();
         assert!(!first_start_prepare(&exe_dir, &cache), "the cache took the list");
+        fs::write(exe_dir.join("pipelines-list").join("created-pipelines.bin"), b"changed").unwrap();
+        assert!(first_start_prepare(&exe_dir, &cache), "a changed shipped list is prepared");
+        fs::write(exe_dir.join("pipelines-list").join("created-pipelines.bin"), b"VICPSOS1").unwrap();
+        assert!(!first_start_prepare(&exe_dir, &cache), "the shipped list is unchanged");
+        fs::write(exe_dir.join("pipelines-list").join("quad-pipelines.txt"), b"quad-v2\n").unwrap();
+        assert!(first_start_prepare(&exe_dir, &cache), "changed shipped quad keys are prepared");
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1751,7 +1789,9 @@ mod tests {
         // Older launchers wrote both markers when an update interrupted preparation.
         fs::write(root.join("logs/last-launcher-version"), b"1.3.5").unwrap();
         fs::write(root.join("logs/recompile-after-update"), b"1.3.5").unwrap();
-        fs::write(root.join("pipelines-list/created-pipelines.bin"), b"shipped").unwrap();
+        let shipped = b"shipped";
+        fs::write(root.join("pipelines-list/created-pipelines.bin"), shipped).unwrap();
+        fs::write(cache.join("pipelines/shipped-created-pipelines.bin"), shipped).unwrap();
         let learned = cache.join("pipelines/created-pipelines.bin");
         let partial = cache.join("shaders/partial.bin");
         fs::write(&learned, b"learned").unwrap();
@@ -1760,6 +1800,8 @@ mod tests {
         assert!(!first_start_prepare(root, &cache));
         assert_eq!(fs::read(learned).unwrap(), b"learned");
         assert_eq!(fs::read(partial).unwrap(), b"partial");
+        fs::write(root.join("pipelines-list/created-pipelines.bin"), b"updated shipped list").unwrap();
+        assert!(first_start_prepare(root, &cache));
     }
 
     #[test]

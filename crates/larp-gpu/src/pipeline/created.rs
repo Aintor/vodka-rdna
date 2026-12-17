@@ -545,20 +545,25 @@ fn listed(body: &[u8]) -> Option<Listed> {
 
 /// The records of a file's bytes, and the length up to the last whole one
 /// (0 for a file of another tag, or none).
-fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
+fn parse_records<'a>(bytes: &'a [u8]) -> (Vec<(Listed, &'a [u8])>, u64) {
     let mut records = Vec::new();
     if !bytes.starts_with(TAG) {
         return (records, 0);
     }
     let mut at = Reader(&bytes[TAG.len()..]);
     let mut whole = TAG.len();
-    while let Some(record) = at.u32().and_then(|len| Some((len, at.bytes(len as usize)?))).and_then(|(len, body)| {
-        listed(body).map(|l| (len, l))
-    }) {
-        whole += 4 + record.0 as usize;
-        records.push(record.1);
+    while let Some(len) = at.u32() {
+        let Some(body) = at.bytes(len as usize) else { break };
+        let Some(record) = listed(body) else { break };
+        whole += 4 + len as usize;
+        records.push((record, body));
     }
     (records, whole as u64)
+}
+
+fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
+    let (records, whole) = parse_records(bytes);
+    (records.into_iter().map(|(record, _)| record).collect(), whole)
 }
 
 /// Every creation the file holds; empty with no cache
@@ -572,12 +577,13 @@ pub(crate) fn list() -> Vec<Listed> {
 /// creations in: [`FILE`] and [`QUADS_FILE`] only, hashes and render state,
 /// never [`SHADERS_FILE`] (the title's own shaders).
 const SHIPPED: &str = "pipelines-list";
+/// Byte-for-byte snapshots used by the launcher to detect changed shipped lists.
+const SHIPPED_FILE: &str = "shipped-created-pipelines.bin";
+const SHIPPED_QUADS_FILE: &str = "shipped-quad-pipelines.txt";
 
-/// A fresh cache takes the list a release ships (`pipelines-list/` beside
-/// the program): copied into `dir` when `dir` has none, so that
-/// `prepare-shaders` can store the containers it names from the user's own
-/// game files and the next start makes them all (`make::listed`). What it
-/// copied, by file name.
+/// Merge any newly shipped pipeline records and quad keys into the cache,
+/// keeping learned entries. Snapshot the shipped files so the launcher can
+/// prepare newly adopted records without clearing compatible cache entries.
 pub(crate) fn adopt_shipped(dir: &Path) -> Vec<&'static str> {
     let Some(from) = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(SHIPPED))) else {
         return Vec::new();
@@ -586,17 +592,114 @@ pub(crate) fn adopt_shipped(dir: &Path) -> Vec<&'static str> {
 }
 
 fn adopt_from(dir: &Path, from: &Path) -> Vec<&'static str> {
-    // The quads' keys come with the list or not at all: a cache of its own
-    // keeps its own.
-    if dir.join(FILE).exists() || parse(&std::fs::read(from.join(FILE)).unwrap_or_default()).1 == 0 {
+    let shipped_path = from.join(FILE);
+    let shipped_bytes = match std::fs::read(&shipped_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            tracing::warn!(error = %error, path = %shipped_path.display(), "pipelines: cannot read shipped creations");
+            return Vec::new();
+        }
+    };
+    let (shipped, shipped_whole) = parse_records(&shipped_bytes);
+    if shipped_whole == 0 {
         return Vec::new();
     }
-    if std::fs::create_dir_all(dir).is_err() {
+    if let Err(error) = std::fs::create_dir_all(dir) {
+        tracing::warn!(error = %error, dir = %dir.display(), "pipelines: cannot create cache for shipped list");
         return Vec::new();
     }
+
     let mut copied = Vec::new();
-    for name in [FILE, QUADS_FILE] {
-        if !dir.join(name).exists() && from.join(name).is_file() && std::fs::copy(from.join(name), dir.join(name)).is_ok() {
+    let cached_path = dir.join(FILE);
+    let cached_bytes = match std::fs::read(&cached_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => {
+            tracing::warn!(error = %error, path = %cached_path.display(), "pipelines: cannot read cached creations");
+            return copied;
+        }
+    };
+    if !cached_bytes.is_empty() && !cached_bytes.starts_with(TAG) {
+        tracing::warn!(path = %cached_path.display(), "pipelines: cached creations have an unknown format");
+        return copied;
+    }
+    let (cached, whole) = parse_records(&cached_bytes);
+    let mut keys: HashSet<String> = cached.iter().map(|(record, _)| record.key()).collect();
+    let additions: Vec<(String, Vec<u8>)> = shipped
+        .into_iter()
+        .filter_map(|(record, body)| {
+            let key = record.key();
+            keys.insert(key.clone()).then(|| (key, body.to_vec()))
+        })
+        .collect();
+    if !additions.is_empty() {
+        if let Err(error) = append(&cached_path, whole, TAG, &additions) {
+            tracing::warn!(error = %error, path = %cached_path.display(), "pipelines: cannot merge shipped creations into cache");
+            return copied;
+        }
+        copied.push(FILE);
+    }
+
+    let shipped_quads_path = from.join(QUADS_FILE);
+    let shipped_quads = if shipped_quads_path.is_file() {
+        match std::fs::read_to_string(&shipped_quads_path) {
+            Ok(quads) => quads,
+            Err(error) => {
+                tracing::warn!(error = %error, path = %shipped_quads_path.display(), "pipelines: cannot read shipped quad keys");
+                return copied;
+            }
+        }
+    } else {
+        String::new()
+    };
+    let quads_path = dir.join(QUADS_FILE);
+    let cached_quads = match std::fs::read_to_string(&quads_path) {
+        Ok(quads) => quads,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            tracing::warn!(error = %error, path = %quads_path.display(), "pipelines: cannot read cached quad keys");
+            return copied;
+        }
+    };
+    let mut quads: HashSet<String> = cached_quads
+        .lines()
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let new_quads: Vec<String> = shipped_quads
+        .lines()
+        .filter(|key| !key.is_empty())
+        .filter_map(|key| quads.insert(key.to_owned()).then(|| key.to_owned()))
+        .collect();
+    if !new_quads.is_empty() {
+        let separator = if !cached_quads.is_empty() && !cached_quads.ends_with('\n') { "\n" } else { "" };
+        let additions = format!("{separator}{}", new_quads.iter().map(|key| format!("{key}\n")).collect::<String>());
+        let result = std::fs::OpenOptions::new().create(true).append(true).open(&quads_path).and_then(|mut file| {
+            file.write_all(additions.as_bytes())
+        });
+        if let Err(error) = result {
+            tracing::warn!(error = %error, path = %quads_path.display(), "pipelines: cannot merge shipped quad keys into cache");
+            return copied;
+        }
+        copied.push(QUADS_FILE);
+    }
+
+    for (name, bytes) in [(SHIPPED_FILE, shipped_bytes.as_slice()), (SHIPPED_QUADS_FILE, shipped_quads.as_bytes())] {
+        let snapshot_path = dir.join(name);
+        let same_snapshot = match std::fs::read(&snapshot_path) {
+            Ok(snapshot) => snapshot == bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                tracing::warn!(error = %error, path = %snapshot_path.display(), "pipelines: cannot check adopted shipped file");
+                return copied;
+            }
+        };
+        if !same_snapshot {
+            if let Err(error) = std::fs::write(&snapshot_path, bytes) {
+                tracing::warn!(error = %error, path = %snapshot_path.display(), "pipelines: cannot record adopted shipped file");
+                return copied;
+            }
             copied.push(name);
         }
     }
@@ -651,7 +754,7 @@ mod shipped_tests {
         std::fs::write(from.join(QUADS_FILE), "k\n").unwrap();
         std::fs::write(from.join(SHADERS_FILE), b"never").unwrap();
 
-        assert_eq!(adopt_from(&dir, &from), [FILE, QUADS_FILE]);
+        assert_eq!(adopt_from(&dir, &from), [FILE, QUADS_FILE, SHIPPED_FILE, SHIPPED_QUADS_FILE]);
         assert!(!dir.join(SHADERS_FILE).exists(), "the title's shaders are never copied");
         assert!(adopt_from(&dir, &from).is_empty(), "a cache with a list keeps its own");
 
@@ -663,6 +766,49 @@ mod shipped_tests {
         let (stored, _) = parse_shaders(&std::fs::read(dir.join(SHADERS_FILE)).unwrap());
         assert_eq!(stored.get(&hash_of(&a)), Some(&a));
         assert_eq!(stored.get(&hash_of(&b)), Some(&b));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_changed_shipped_list_merges_missing_records_and_quad_keys() {
+        let root = std::env::temp_dir().join(format!("larp-created-shipped-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, dir) = (root.join("ship"), root.join("cache"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let record = |hash: u64| {
+            let mut body = vec![1, 0];
+            body.extend_from_slice(&hash.to_le_bytes());
+            body.push(0);
+            body
+        };
+        let file = |records: &[Vec<u8>]| {
+            let mut bytes = TAG.to_vec();
+            for body in records {
+                bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                bytes.extend_from_slice(body);
+            }
+            bytes
+        };
+        let old_shipped = file(&[record(1)]);
+        let learned = record(2);
+        std::fs::write(from.join(FILE), &old_shipped).unwrap();
+        std::fs::write(from.join(QUADS_FILE), "old-quad\n").unwrap();
+        std::fs::write(dir.join(FILE), file(&[record(1), learned.clone()])).unwrap();
+        std::fs::write(dir.join(QUADS_FILE), "learned-quad\n").unwrap();
+        std::fs::write(dir.join(SHIPPED_FILE), &old_shipped).unwrap();
+
+        let new_shipped = file(&[record(1), record(3)]);
+        std::fs::write(from.join(FILE), &new_shipped).unwrap();
+        std::fs::write(from.join(QUADS_FILE), "old-quad\nnew-quad\n").unwrap();
+        assert_eq!(adopt_from(&dir, &from), [FILE, QUADS_FILE, SHIPPED_FILE, SHIPPED_QUADS_FILE]);
+
+        let (records, _) = parse(&std::fs::read(dir.join(FILE)).unwrap());
+        let hashes: HashSet<String> = records.iter().flat_map(|record| record.shaders.iter().map(|(_, hash)| hash.clone())).collect();
+        assert_eq!(hashes, HashSet::from(["0000000000000001".to_owned(), "0000000000000002".to_owned(), "0000000000000003".to_owned()]));
+        assert_eq!(std::fs::read_to_string(dir.join(QUADS_FILE)).unwrap(), "learned-quad\nold-quad\nnew-quad\n");
+        assert_eq!(std::fs::read(dir.join(SHIPPED_FILE)).unwrap(), new_shipped);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
