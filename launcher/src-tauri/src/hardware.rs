@@ -120,7 +120,7 @@ pub fn detect_amd_driver(gpu_name: Option<&str>) -> Option<String> {
     const DISPLAY_CLASS: &str =
         r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
 
-    let mut matched: Option<String> = None;
+    let mut matched: Option<(String, (u32, u32, u32))> = None;
     let mut best_any: Option<((u32, u32, u32), String)> = None;
 
     if let Some(output) = query_reg_output(&["query", DISPLAY_CLASS, "/s", "/v", "RadeonSoftwareVersion"]) {
@@ -140,7 +140,12 @@ pub fn detect_amd_driver(gpu_name: Option<&str>) -> Option<String> {
                         && let Some(desc) = extract_reg_value(&desc_out, "DriverDesc")
                         && desc.eq_ignore_ascii_case(target_gpu)
                     {
-                        matched = Some(ver.clone());
+                        let entry = (ver.clone(), parsed);
+                        match &matched {
+                            None => matched = Some(entry),
+                            Some((_, prev)) if parsed > *prev => matched = Some(entry),
+                            _ => {}
+                        }
                     }
                     if best_any.as_ref().is_none_or(|(prev, _)| parsed > *prev) {
                         best_any = Some((parsed, ver));
@@ -150,8 +155,8 @@ pub fn detect_amd_driver(gpu_name: Option<&str>) -> Option<String> {
         }
     }
 
-    if matched.is_some() {
-        return matched;
+    if let Some((ver, _)) = matched {
+        return Some(ver);
     }
     if let Some((_, ver)) = best_any {
         return Some(ver);
