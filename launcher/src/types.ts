@@ -191,7 +191,21 @@ export interface Hardware {
   minAmdDriver: string
   maxPreset: string
   logicalCores: number
+  cpu: CpuInfo
   os: string
+}
+
+/** The CPU as the game sizes its compile workers by (`larp_core::cpu`). */
+export interface CpuInfo {
+  name: string | null
+  /** Core design (`Zen4`, `AlderLake`, `Unknown`). */
+  arch: string
+  pCores: number
+  eCores: number
+  threads: number
+  /** Throughput in Zen 3 core equivalents. */
+  compute: number
+  tier: 'low' | 'mid' | 'high' | 'enthusiast'
 }
 
 export interface ProcessStatus {
