@@ -2544,13 +2544,30 @@ extern "system" fn execute_indirect(
         [[kind, ..]] => Some(*kind),
         _ => None,
     };
-    let address = kind.and_then(|kind| {
-        let bytes = crate::indirect::record_bytes(kind, stride, max)?;
-        let (p, width) = crate::resource::buffer_bytes(arguments)?;
-        indirect_address(p as u64, width, offset, bytes)
+    let argument_bytes = kind.and_then(|kind| crate::indirect::record_bytes(kind, stride, max));
+    let argument_buffer = crate::resource::buffer_bytes(arguments);
+    let address = argument_bytes.and_then(|bytes| {
+        argument_buffer.and_then(|(p, width)| indirect_address(p as u64, width, offset, bytes))
     });
-    let counter = crate::resource::buffer_bytes(count)
-        .and_then(|(p, width)| indirect_address(p as u64, width, count_offset, 4));
+    let count_buffer = crate::resource::buffer_bytes(count);
+    let counter = count_buffer.and_then(|(p, width)| indirect_address(p as u64, width, count_offset, 4));
+    let rejected_range = kind.is_some() && (address.is_none() || (!count.is_null() && counter.is_none()));
+    if rejected_range {
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(
+                signature = ?args,
+                stride,
+                max,
+                argument_offset = offset,
+                argument_bytes = ?argument_bytes,
+                argument_width = ?argument_buffer.map(|(_, width)| width),
+                count_offset,
+                count_width = ?count_buffer.map(|(_, width)| width),
+                "ExecuteIndirect rejected a range outside its source buffer"
+            );
+        }
+    }
     let mut ran = false;
     if let (Some(kind), Some(address)) = (kind, address)
         && (count.is_null() || counter.is_some())
@@ -2562,6 +2579,11 @@ extern "system" fn execute_indirect(
             }
         });
     } else {
+        if let Some(kind) = kind
+            && kind != DISPATCH
+        {
+            with_state(this, |list, s| s.queried(list, false));
+        }
         #[cfg(feature = "diagnostics")]
         crate::pipeline::note_why(format!(
             "indirect signature {args:?}: valid argument range {}, valid count range {}",
