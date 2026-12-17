@@ -1411,7 +1411,7 @@ fn listed() {
         // disk are passed over undescribed (`Pending::make`).
         super::manifest::load();
         let list = super::created::list();
-        let containers = super::created::containers();
+        let mut containers = super::created::containers();
         let with_variant = super::created::quads();
         let drawn_keys = prior_draws();
         let target_sets: HashSet<String> = list
@@ -1424,7 +1424,7 @@ fn listed() {
             let shaders: Option<Vec<Arc<Shader>>> = listed
                 .shaders
                 .iter()
-                .map(|(stage, hash)| containers.get(hash).map(|container| super::shader(stage, container)))
+                .map(|(stage, hash)| containers.get_mut(hash).map(|container| container.resolve(stage)))
                 .collect();
             let Some(shaders) = shaders else {
                 without_shader += 1;
