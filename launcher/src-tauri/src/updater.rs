@@ -52,6 +52,7 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const MAX_RELEASE_ZIP: u64 = 256 * 1024 * 1024;
 const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;
+const CLEAR_SHADER_CACHE_ON_UPDATE: &str = "LARP_CLEAR_SHADER_CACHE_ON_UPDATE";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -457,6 +458,7 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     if trimmed.is_empty() || trimmed.ends_with('/') {
         return None;
     }
+
     let path = Path::new(trimmed);
     let mut clean = PathBuf::new();
     for comp in path.components() {
@@ -485,6 +487,25 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
         }
         _ => None,
     }
+}
+
+fn clear_shader_cache_on_update(value: Option<&str>) -> bool {
+    value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+fn clear_shader_and_pipeline_cache(cache_dir: &Path) -> Result<()> {
+    if cache_dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    for subdir in ["shaders", "pipelines"] {
+        let path = cache_dir.join(subdir);
+        match fs::remove_dir_all(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).with_context(|| format!("Clearing {}", path.display())),
+        }
+    }
+    Ok(())
 }
 
 fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
@@ -703,12 +724,25 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     drop(temp);
 
     // The runtime validates cache entries against shader and pipeline inputs.
-    // Keep the player's caches when migrating an older executable path.
-    if installed_vodka_exe
-        && let Ok(mut cfg) = Config::load(base)
-        && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir))
-    {
-        let _ = cfg.save(base);
+    // Keep the player's caches unless they explicitly opt in to clearing them.
+    let clear_cache = clear_shader_cache_on_update(std::env::var(CLEAR_SHADER_CACHE_ON_UPDATE).ok().as_deref());
+    let cache_dir = match Config::load(base) {
+        Ok(mut cfg) => {
+            if installed_vodka_exe && crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir)) {
+                let _ = cfg.save(base);
+            }
+            if cfg.paths.cache_dir.as_os_str().is_empty() {
+                base.join("cache")
+            } else {
+                cfg.paths.cache_dir
+            }
+        }
+        Err(error) if clear_cache => return Err(error).context("Reading launcher config to clear shader cache"),
+        Err(_) => base.join("cache"),
+    };
+    if clear_cache {
+        emit_progress(app, "installing", "Clearing shader and pipeline cache (requested)…", 0, None);
+        clear_shader_and_pipeline_cache(&cache_dir)?;
     }
     if installed_vodka_exe {
         // Best-effort cleanup of stale larp.exe when vodka.exe is now installed alongside it.
@@ -746,6 +780,25 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
 mod tests {
     use super::*;
     use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn shader_cache_clearing_is_opt_in_and_limited_to_shader_entries() {
+        assert!(!clear_shader_cache_on_update(None));
+        assert!(!clear_shader_cache_on_update(Some("0")));
+        assert!(clear_shader_cache_on_update(Some("1")));
+        assert!(clear_shader_cache_on_update(Some(" TRUE ")));
+
+        let dir = tempfile::tempdir().unwrap();
+        for subdir in ["shaders", "pipelines", "dstorage", "images"] {
+            fs::create_dir_all(dir.path().join(subdir)).unwrap();
+            fs::write(dir.path().join(subdir).join("entry.bin"), b"entry").unwrap();
+        }
+        clear_shader_and_pipeline_cache(dir.path()).unwrap();
+        assert!(!dir.path().join("shaders").exists());
+        assert!(!dir.path().join("pipelines").exists());
+        assert!(dir.path().join("dstorage/entry.bin").is_file());
+        assert!(dir.path().join("images/entry.bin").is_file());
+    }
 
     #[test]
     fn semver_ordering_handles_v_prefix_and_prereleases() {

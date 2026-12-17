@@ -1239,21 +1239,22 @@ impl Runner {
 /// version cannot tell which shaders changed. The runtime keys translations
 /// by translator inputs and per-program rules, and blobs by host description.
 fn first_start_prepare(root: &Path, cache_dir: &Path) -> bool {
-    let fresh = !cache_dir.join("shaders").is_dir();
     let shipped_dir = root.join("pipelines-list");
     let cache_pipelines = cache_dir.join("pipelines");
+    let fresh = !cache_dir.join("shaders").is_dir()
+        && !cache_pipelines.join("attempted-created-pipelines.bin").is_file();
     let list = shipped_file_changed(
         &shipped_dir.join("created-pipelines.bin"),
-        &cache_pipelines.join("shipped-created-pipelines.bin"),
+        &cache_pipelines.join("attempted-created-pipelines.bin"),
     );
     let quads = shipped_file_changed(
         &shipped_dir.join("quad-pipelines.txt"),
-        &cache_pipelines.join("shipped-quad-pipelines.txt"),
+        &cache_pipelines.join("attempted-quad-pipelines.txt"),
     );
     fresh || list || quads
 }
 
-fn shipped_file_changed(shipped: &Path, adopted: &Path) -> bool {
+fn shipped_file_changed(shipped: &Path, attempted: &Path) -> bool {
     if !shipped.is_file() {
         return false;
     }
@@ -1261,15 +1262,15 @@ fn shipped_file_changed(shipped: &Path, adopted: &Path) -> bool {
         Ok(bytes) => bytes,
         Err(error) => {
             eprintln!("Cannot read shipped pipeline list {}: {error}", shipped.display());
-            return true;
+            return false;
         }
     };
-    match fs::read(adopted) {
-        Ok(adopted_bytes) => shipped_bytes != adopted_bytes,
+    match fs::read(attempted) {
+        Ok(attempted_bytes) => shipped_bytes != attempted_bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
         Err(error) => {
-            eprintln!("Cannot read adopted pipeline list {}: {error}", adopted.display());
-            true
+            eprintln!("Cannot read attempted pipeline list {}: {error}", attempted.display());
+            false
         }
     }
 }
@@ -1551,9 +1552,11 @@ mod tests {
         assert!(first_start_prepare(&exe_dir, &cache));
         fs::create_dir_all(cache.join("pipelines")).unwrap();
         fs::write(cache.join("pipelines").join("created-pipelines.bin"), b"VICPSOS1").unwrap();
-        fs::write(cache.join("pipelines").join("shipped-created-pipelines.bin"), b"VICPSOS1").unwrap();
+        fs::write(cache.join("pipelines").join("attempted-created-pipelines.bin"), b"VICPSOS1").unwrap();
         fs::write(exe_dir.join("pipelines-list").join("quad-pipelines.txt"), b"quad-v1\n").unwrap();
-        fs::write(cache.join("pipelines").join("shipped-quad-pipelines.txt"), b"quad-v1\n").unwrap();
+        fs::write(cache.join("pipelines").join("attempted-quad-pipelines.txt"), b"quad-v1\n").unwrap();
+        assert!(!first_start_prepare(&exe_dir, &cache), "the failed first prepare is not repeated");
+        fs::create_dir_all(cache.join("shaders")).unwrap();
         assert!(!first_start_prepare(&exe_dir, &cache), "the cache took the list");
         fs::write(exe_dir.join("pipelines-list").join("created-pipelines.bin"), b"changed").unwrap();
         assert!(first_start_prepare(&exe_dir, &cache), "a changed shipped list is prepared");
@@ -1791,7 +1794,7 @@ mod tests {
         fs::write(root.join("logs/recompile-after-update"), b"1.3.5").unwrap();
         let shipped = b"shipped";
         fs::write(root.join("pipelines-list/created-pipelines.bin"), shipped).unwrap();
-        fs::write(cache.join("pipelines/shipped-created-pipelines.bin"), shipped).unwrap();
+        fs::write(cache.join("pipelines/attempted-created-pipelines.bin"), shipped).unwrap();
         let learned = cache.join("pipelines/created-pipelines.bin");
         let partial = cache.join("shaders/partial.bin");
         fs::write(&learned, b"learned").unwrap();
