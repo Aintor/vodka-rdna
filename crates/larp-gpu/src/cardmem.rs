@@ -552,6 +552,7 @@ pub fn texture_drop_status() -> String {
 /// sample. Without a sample, allow the texture heaps to grow.
 pub(crate) fn may_grow(bytes: u64) -> bool {
     let (Some(f), at_look, placed) = look() else { return true };
+    let placed = if crate::perf_flags::grow_counts_copies() { placed } else { 0 };
     let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
     growth_fits(f, placed, grown, bytes)
 }
