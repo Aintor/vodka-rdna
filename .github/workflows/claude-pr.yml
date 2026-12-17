@@ -106,7 +106,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       pull-requests: read
-      statuses: read
+      statuses: write
     outputs:
       run: ${{ steps.pr.outputs.run }}
       number: ${{ steps.pr.outputs.number }}
@@ -160,6 +160,13 @@ jobs:
               --jq '[.[] | select(.context == "claude-review")] | length')
             (( seen == 0 )) || skip "already reviewed at ${sha:0:7}"
             fork=true
+          fi
+          # A fork's commit can be reviewed by workflow_run and by the sweep's
+          # dispatch, whose concurrency groups differ. Pending at once, as the
+          # sweep does, so neither path starts a second review of it.
+          if [[ "$fork" == "true" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=pending \
+              -f context=claude-review -f description="Claude review running" >/dev/null
           fi
           {
             echo "run=true"; echo "number=$number"; echo "sha=$sha"; echo "base=$base"
@@ -284,8 +291,11 @@ jobs:
                 and (.label.name == "claude-approved" or .label.name == "claude-changes-requested")
                 and .created_at >= env.REVIEW_START) | .label.name' || true)
           fi
+          # The verdict is a label the bot set in this run that is still on.
+          verdict=""
+          for l in $ours; do [[ ",$labels," == *",$l,"* ]] && verdict=$l; done
           if [[ "$OUTCOME" != "success" ]]; then state=error desc="Claude review did not finish: run it again by hand"
-          elif [[ -z "$ours" || ( ",$labels," != *",claude-approved,"* && ",$labels," != *",claude-changes-requested,"* ) ]]; then
+          elif [[ -z "$verdict" ]]; then
             state=error desc="Claude set no verdict (skipped?): run it again by hand"
           else state=success desc="Claude review posted"; fi
           gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state="$state" \
