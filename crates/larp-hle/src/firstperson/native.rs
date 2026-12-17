@@ -24,6 +24,7 @@ struct Runtime {
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static APPLIED: AtomicBool = AtomicBool::new(false);
+static POSTFX_FIRST_PERSON: AtomicBool = AtomicBool::new(false);
 static CHANGE: AtomicU8 = AtomicU8::new(NO_CHANGE);
 static CHANGE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -120,6 +121,10 @@ unsafe fn update_view(vs: *mut u8, rt: &Runtime) {
     // SAFETY: `vs` is the live view-state object on the title's update thread.
     unsafe {
         let mode = vs.add(0x98).cast::<u32>().read_unaligned();
+        // Keep the effect through an exit until the next third-person update.
+        if mode != FIRST_PERSON {
+            POSTFX_FIRST_PERSON.store(false, Ordering::Release);
+        }
         let override_target = vs.add(0xA8).cast::<i32>().read_unaligned();
         let blocked = vs.add(0xD3).read() != 0
             || vs.add(0xDE).read() != 0
@@ -129,6 +134,9 @@ unsafe fn update_view(vs: *mut u8, rt: &Runtime) {
         if prompt_pressed(rt) {
             if let Some(on) = native_choice(mode, blocked, director_override) {
                 publish_change(on);
+                if on {
+                    POSTFX_FIRST_PERSON.store(true, Ordering::Release);
+                }
                 APPLIED.store(on, Ordering::Relaxed);
             }
             return;
@@ -150,6 +158,7 @@ unsafe fn update_view(vs: *mut u8, rt: &Runtime) {
         if super::on() {
             if dominant && !suppressed && (!APPLIED.load(Ordering::Relaxed) || mode == THIRD_PERSON)
             {
+                POSTFX_FIRST_PERSON.store(true, Ordering::Release);
                 set_mode(vs, FIRST_PERSON);
                 vs.add(0xDF).write(1);
                 vs.add(0xD8).write(0);
@@ -220,7 +229,7 @@ unsafe fn inject_prompt(regs: &Regs, target: usize) {
 }
 
 unsafe extern "C" fn postfx(regs: *mut Regs) {
-    if !super::on() && !APPLIED.load(Ordering::Relaxed) {
+    if !POSTFX_FIRST_PERSON.load(Ordering::Acquire) {
         return;
     }
     let Some(rt) = RUNTIME.get() else { return };
@@ -448,10 +457,13 @@ mod tests {
     }
 
     #[test]
-    fn postfx_leaves_third_person_untouched() {
+    fn postfx_follows_applied_view_and_transitions() {
         let _lock = super::super::TEST_LOCK.lock().unwrap();
         let mut gameplay = vec![0u8; 0xBF3];
         let mut meta = vec![0u8; 0x194];
+        let mut vs = vec![0u8; 0x100];
+        let mut manager = vec![0u8; 0xEA0];
+        let list = [1u8];
         let blink = 0x1234_u32;
         // SAFETY: the title offsets are inside the test buffers.
         unsafe {
@@ -465,9 +477,22 @@ mod tests {
                 .add(0x190)
                 .cast::<u32>()
                 .write_unaligned(blink);
+            manager
+                .as_mut_ptr()
+                .add(0xE94)
+                .cast::<u32>()
+                .write_unaligned(1);
+            manager
+                .as_mut_ptr()
+                .add(0xE98)
+                .cast::<u64>()
+                .write_unaligned(list.as_ptr() as u64);
         }
         DIRECTOR.store(gameplay.as_ptr() as u64, Ordering::Relaxed);
+        MANAGER.store(manager.as_ptr() as u64, Ordering::Relaxed);
+        FIRED.store(false, Ordering::Relaxed);
         assert!(RUNTIME.set(runtime()).is_ok());
+        let rt = RUNTIME.get().unwrap();
         let mut regs = Regs {
             r11: 0,
             r10: 0,
@@ -481,27 +506,72 @@ mod tests {
         };
         super::super::set(false);
         APPLIED.store(false, Ordering::Relaxed);
+        POSTFX_FIRST_PERSON.store(false, Ordering::Release);
         // SAFETY: the registers and runtime globals point to the test buffers.
         unsafe { postfx(&mut regs) };
         assert_eq!(regs.rcx, u64::from(blink));
 
+        // A first-person request blocked by the game is still third person.
         super::super::set(true);
+        vs[0xDE] = 1;
+        unsafe { update_view(vs.as_mut_ptr(), rt) };
+        unsafe { postfx(&mut regs) };
+        assert_eq!(regs.rcx, u64::from(blink));
+
+        // Enter through F7/settings and suppress the matching effect.
+        vs[0xDE] = 0;
+        unsafe { update_view(vs.as_mut_ptr(), rt) };
         unsafe { postfx(&mut regs) };
         assert_eq!(regs.rcx, 0);
 
+        // The title's own transition guard still takes precedence.
         gameplay[0xBF1] = 1;
         regs.rcx = u64::from(blink);
         unsafe { postfx(&mut regs) };
         assert_eq!(regs.rcx, u64::from(blink));
         gameplay[0xBF1] = 0;
 
+        // The direct exit retains suppression until the next view update.
         super::super::set(false);
-        APPLIED.store(true, Ordering::Relaxed);
+        unsafe { update_view(vs.as_mut_ptr(), rt) };
         unsafe { postfx(&mut regs) };
         assert_eq!(regs.rcx, 0);
+        unsafe { update_view(vs.as_mut_ptr(), rt) };
+        regs.rcx = u64::from(blink);
+        unsafe { postfx(&mut regs) };
+        assert_eq!(regs.rcx, u64::from(blink));
+
+        // Native entry and exit use the same transition window.
+        FIRED.store(true, Ordering::Relaxed);
+        unsafe { update_view(vs.as_mut_ptr(), rt) };
+        unsafe { postfx(&mut regs) };
+        assert_eq!(regs.rcx, 0);
+        unsafe {
+            vs.as_mut_ptr()
+                .add(0x98)
+                .cast::<u32>()
+                .write_unaligned(FIRST_PERSON)
+        };
+        unsafe { update_view(vs.as_mut_ptr(), rt) };
+        regs.rcx = u64::from(blink);
+        unsafe { postfx(&mut regs) };
+        assert_eq!(regs.rcx, 0);
+        FIRED.store(false, Ordering::Relaxed);
+        unsafe {
+            vs.as_mut_ptr()
+                .add(0x98)
+                .cast::<u32>()
+                .write_unaligned(THIRD_PERSON)
+        };
+        unsafe { update_view(vs.as_mut_ptr(), rt) };
+        regs.rcx = u64::from(blink);
+        unsafe { postfx(&mut regs) };
+        assert_eq!(regs.rcx, u64::from(blink));
 
         APPLIED.store(false, Ordering::Relaxed);
+        POSTFX_FIRST_PERSON.store(false, Ordering::Release);
         DIRECTOR.store(0, Ordering::Relaxed);
+        MANAGER.store(0, Ordering::Relaxed);
     }
 
     #[test]
@@ -527,6 +597,7 @@ mod tests {
         DIRECTOR.store(vs.as_ptr() as u64, Ordering::Relaxed);
         FIRED.store(false, Ordering::Relaxed);
         APPLIED.store(false, Ordering::Relaxed);
+        POSTFX_FIRST_PERSON.store(false, Ordering::Release);
         CHANGE.store(NO_CHANGE, Ordering::Relaxed);
         PRESETS.store(0, Ordering::Relaxed);
         super::super::set(false);
