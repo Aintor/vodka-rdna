@@ -3017,7 +3017,8 @@ fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 /// Things of some sizes that nothing holds now, kept for whoever next asks
 /// for one of the same size.
 struct Spare<T> {
-    kept: Vec<(T, u64)>,
+    // Object, size and the time it returned to the pool.
+    kept: Vec<(T, u64, u64)>,
     bytes: u64,
 }
 
@@ -3028,22 +3029,37 @@ impl<T> Spare<T> {
 
     /// A kept thing of `size` bytes, the one given last.
     fn take(&mut self, size: u64) -> Option<T> {
-        let at = self.kept.iter().rposition(|(_, s)| *s == size)?;
+        let at = self.kept.iter().rposition(|(_, s, _)| *s == size)?;
         self.bytes -= size;
         Some(self.kept.remove(at).0)
     }
 
     /// Keeps `thing` (`size` bytes) unless that takes the kept bytes past
     /// `most`: then it comes back.
-    fn give(&mut self, thing: T, size: u64, most: u64) -> Option<T> {
+    fn give(&mut self, thing: T, size: u64, most: u64, now: u64) -> Option<T> {
         if self.bytes + size > most {
             return Some(thing);
         }
         self.bytes += size;
-        self.kept.push((thing, size));
+        self.kept.push((thing, size, now));
         None
     }
+
+    // The sweep runs on the submission thread. Bound driver releases per pool
+    // and return the objects so their destructors run after unlocking.
+    fn trim_idle(&mut self, now: u64, idle_ms: u64, on_card: impl Fn(&T) -> bool) -> Vec<T> {
+        let mut retired = Vec::new();
+        for (item, size, _) in self.kept.extract_if(.., |(item, _, since)| {
+            now.saturating_sub(*since) >= idle_ms && on_card(item)
+        }).take(TRIM_BATCH) {
+            self.bytes -= size;
+            retired.push(item);
+        }
+        retired
+    }
 }
+
+const TRIM_BATCH: usize = 16;
 
 /// Scratch chunks no list holds.
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
@@ -3052,6 +3068,71 @@ const CARD_CONSTANT_FIRST: u64 = 256 << 10;
 const CARD_CONSTANT_LIMIT: u64 = 1 << 20;
 const CARD_CONSTANT_SPARE_MOST: u64 = 32 << 20;
 static CARD_CONSTANT_SPARE: Mutex<Spare<ID3D12Resource>> = Mutex::new(Spare::new());
+
+/// Only completed lists have returned these buffers. An allocation taken
+/// for another recording leaves the pool and gets a new age on return.
+pub(crate) fn trim_idle_list_buffers(now: u64, idle_ms: u64) {
+    let chunks = {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        let before = spare.bytes;
+        let chunks = spare.trim_idle(now, idle_ms, |chunk| chunk.card);
+        if !chunks.is_empty() {
+            let bytes = before - spare.bytes;
+            for i in [1, 3] {
+                ALIVE[i].fetch_sub(chunks.len() as u64, Ordering::Relaxed);
+                ALIVE[i + 1].fetch_sub(bytes, Ordering::Relaxed);
+            }
+        }
+        chunks
+    };
+    let slabs = CARD_CONSTANT_SPARE.lock().unwrap_or_else(|e| e.into_inner())
+        .trim_idle(now, idle_ms, |_| true);
+    drop((chunks, slabs));
+}
+
+#[cfg(test)]
+mod spare_buffer_tests {
+    use super::{Spare, TRIM_BATCH};
+
+    #[test]
+    fn cold_card_buffers_leave_recent_and_system_buffers_in_reuse_order() {
+        let mut pool = Spare::new();
+        assert_eq!(pool.give("card", 4, 16, 0), None);
+        assert_eq!(pool.give("system", 4, 16, 0), None);
+        assert_eq!(pool.give("recent", 4, 16, 1), None);
+        assert_eq!(pool.trim_idle(5, 5, |b| *b != "system"), ["card"]);
+        assert_eq!(pool.bytes, 8);
+        assert_eq!(pool.take(4), Some("recent"));
+        assert_eq!(pool.take(4), Some("system"));
+        assert_eq!(pool.bytes, 0);
+    }
+
+    #[test]
+    fn reuse_restarts_the_idle_period() {
+        let mut pool = Spare::new();
+        pool.give(1, 4, 4, 0);
+        let buffer = pool.take(4).unwrap();
+        assert!(pool.trim_idle(10, 5, |_| true).is_empty());
+        pool.give(buffer, 4, 4, 10);
+        assert!(pool.trim_idle(14, 5, |_| true).is_empty());
+        assert_eq!(pool.trim_idle(15, 5, |_| true), [1]);
+        assert_eq!(pool.bytes, 0);
+    }
+
+    #[test]
+    fn a_burst_drains_in_bounded_batches_and_restores_capacity() {
+        let mut pool = Spare::new();
+        let cap = TRIM_BATCH as u64 + 1;
+        for i in 0..cap {
+            assert_eq!(pool.give(i, 1, cap, 0), None);
+        }
+        assert_eq!(pool.give(cap, 1, cap, 0), Some(cap));
+        assert_eq!(pool.trim_idle(10, 5, |_| true).len(), TRIM_BATCH);
+        assert_eq!(pool.bytes, 1);
+        assert_eq!(pool.trim_idle(11, 5, |_| true), [cap - 1]);
+        assert_eq!(pool.give(0, cap, cap, 11), None);
+    }
+}
 
 #[derive(Default)]
 struct CardConstants {
@@ -3093,9 +3174,10 @@ impl CardConstants {
     }
 
     fn recycle(self) {
+        let now = COARSE_MS.load(Ordering::Relaxed);
         for (buffer, size) in self.slabs {
             let excess = CARD_CONSTANT_SPARE.lock().unwrap_or_else(|e| e.into_inner())
-                .give(buffer, size, CARD_CONSTANT_SPARE_MOST);
+                .give(buffer, size, CARD_CONSTANT_SPARE_MOST, now);
             drop(excess);
         }
     }
@@ -3139,8 +3221,9 @@ fn give_chunks(chunks: Vec<(Chunk, u64)>) {
     let mut freed = Vec::new();
     {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        let now = COARSE_MS.load(Ordering::Relaxed);
         for (chunk, size) in chunks {
-            match spare.give(chunk, size, SPARE_MOST) {
+            match spare.give(chunk, size, SPARE_MOST, now) {
                 None => {
                     ALIVE[3].fetch_add(1, Ordering::Relaxed);
                     ALIVE[4].fetch_add(size, Ordering::Relaxed);

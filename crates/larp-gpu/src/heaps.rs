@@ -538,6 +538,9 @@ pub(crate) fn trim_idle_card_spare() {
     } else {
         SPARE_IDLE_MS
     };
+    // Even an urgent trim must leave recently recycled list buffers alone.
+    // Drop cold buffers before locking the heaps they may return pieces to.
+    crate::host::trim_idle_list_buffers(now, idle_ms.max(OVER_BUDGET_IDLE_MS));
     let mut released: Vec<(Kind, Heap)> = Vec::new();
     {
         let mut pools = pools();
