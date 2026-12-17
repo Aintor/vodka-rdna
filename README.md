@@ -155,9 +155,24 @@ FSR is also available for both upscaler and frame generator (`frame_generator = 
 
 ### Optional frame pacing
 
-Set `$env:LARP_EVEN_PACING = '1'` before starting the game to try steadier frame starts after a missed tick. This keeps the selected cap. When using FSR 2×, the presentation thread also checks the first generated frame's GPU fence before scheduling the original frame. A late fence can delay the second presentation, so compare latency and displayed frame times as well as FPS.
+Frame-start pacing is on by default. Set `$env:LARP_EVEN_PACING = '0'` before launch to disable it. The selected cap stays in effect.
 
-The default is off. Remove the variable and restart to compare against the original timing.
+The original manual FSR scheduler has a separate option, `$env:LARP_FG_PACE_MADE = '1'` (off by default). It checks the first generated frame's GPU fence before scheduling the original frame. A late fence can delay the second presentation, so compare latency and displayed frame times as well as FPS.
+
+### Adaptive pacing for manual FSR 2× (experimental)
+
+For FSR frame generation at 2×, set these variables before launch and restart the game.
+
+```powershell
+$env:LARP_FSR_FG_PROXY = '0'
+$env:LARP_FG_PACING = 'adaptive'
+```
+
+The manual path uses a separate DXGI queue for back-buffer copies and presentation. It estimates the interval between completed generated frames and delays the original frame's flip by roughly half that interval. One original may be pending. This can change latency. Compare displayed frame intervals in PresentMon under the same workload. The layer's own Present timestamps can be close together even when the display intervals are steady.
+
+The adaptive queue requires the native swap chain with AMD's proxy, XeSS FG and Streamline inactive. It takes precedence over `LARP_FG_PACE_MADE` for manual FSR 2×. Disabling the AMD proxy can also change the selected FSR runtime version. Keep the same proxy and version settings for both tests. To restore the original scheduler, set `LARP_FG_PACING=default` or remove that variable and restart.
+
+The queue is selected when the swap chain is created. It also owns back-buffer copies in menus and while FG is switched off in-game. Restart with the default pacing mode to restore the original queue.
 
 ### PC Setup
 
