@@ -220,6 +220,9 @@ unsafe fn inject_prompt(regs: &Regs, target: usize) {
 }
 
 unsafe extern "C" fn postfx(regs: *mut Regs) {
+    if !super::on() && !APPLIED.load(Ordering::Relaxed) {
+        return;
+    }
     let Some(rt) = RUNTIME.get() else { return };
     // SAFETY: callhook supplies the saved registers and the globals belong to this title.
     unsafe {
@@ -442,6 +445,63 @@ mod tests {
         regs.r8 = 0;
         unsafe { inject_prompt(&regs, register as *const () as usize) };
         assert_eq!(REGISTERED.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn postfx_leaves_third_person_untouched() {
+        let _lock = super::super::TEST_LOCK.lock().unwrap();
+        let mut gameplay = vec![0u8; 0xBF3];
+        let mut meta = vec![0u8; 0x194];
+        let blink = 0x1234_u32;
+        // SAFETY: the title offsets are inside the test buffers.
+        unsafe {
+            gameplay
+                .as_mut_ptr()
+                .add(0x270)
+                .cast::<u64>()
+                .write_unaligned(meta.as_ptr() as u64);
+            gameplay[0xBEC] = 1;
+            meta.as_mut_ptr()
+                .add(0x190)
+                .cast::<u32>()
+                .write_unaligned(blink);
+        }
+        DIRECTOR.store(gameplay.as_ptr() as u64, Ordering::Relaxed);
+        assert!(RUNTIME.set(runtime()).is_ok());
+        let mut regs = Regs {
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rdx: 0x11,
+            rcx: u64::from(blink),
+            rax: 0,
+            flags: 0,
+            ret: 0,
+        };
+        super::super::set(false);
+        APPLIED.store(false, Ordering::Relaxed);
+        // SAFETY: the registers and runtime globals point to the test buffers.
+        unsafe { postfx(&mut regs) };
+        assert_eq!(regs.rcx, u64::from(blink));
+
+        super::super::set(true);
+        unsafe { postfx(&mut regs) };
+        assert_eq!(regs.rcx, 0);
+
+        gameplay[0xBF1] = 1;
+        regs.rcx = u64::from(blink);
+        unsafe { postfx(&mut regs) };
+        assert_eq!(regs.rcx, u64::from(blink));
+        gameplay[0xBF1] = 0;
+
+        super::super::set(false);
+        APPLIED.store(true, Ordering::Relaxed);
+        unsafe { postfx(&mut regs) };
+        assert_eq!(regs.rcx, 0);
+
+        APPLIED.store(false, Ordering::Relaxed);
+        DIRECTOR.store(0, Ordering::Relaxed);
     }
 
     #[test]

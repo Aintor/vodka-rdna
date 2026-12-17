@@ -2221,6 +2221,28 @@ extern "C" fn first_person_select() {
     )
 }
 
+/// Returns true when the selector hook must not be installed.
+fn install_first_person_prompt(
+    disabled: bool,
+    install: impl FnOnce() -> Result<(), larp_hle::firstperson::native::InstallError>,
+) -> bool {
+    if disabled {
+        tracing::info!("first-person: native prompt disabled (LARP_NO_FIRST_PERSON_PROMPT); using F7 and settings");
+        return false;
+    }
+    match install() {
+        Ok(()) => true,
+        Err(e) if e.rolled_back => {
+            tracing::warn!("first-person prompt unavailable; using F7 and settings: {}", e.message);
+            false
+        }
+        Err(e) => {
+            tracing::error!("first-person prompt hook could not be rolled back: {}", e.message);
+            true
+        }
+    }
+}
+
 /// Install the native camera prompt, or fall back to the camera-selector
 /// hook, before the title runs.
 pub fn first_person(blake3_hex: &str, base: usize) {
@@ -2228,16 +2250,13 @@ pub fn first_person(blake3_hex: &str, base: usize) {
         tracing::warn!("hook: none for this build (camera selector): the first-person option does nothing");
         return;
     };
-    if let Some(prompt) = &p.native_prompt {
-        // SAFETY: the title image is hash-identified and its threads have not started.
-        match unsafe { larp_hle::firstperson::native::install(base, prompt) } {
-            Ok(()) => return,
-            Err(e) if e.rolled_back => tracing::warn!("first-person prompt unavailable; using F7 and settings: {}", e.message),
-            Err(e) => {
-                tracing::error!("first-person prompt hook could not be rolled back: {}", e.message);
-                return;
-            }
-        }
+    if let Some(prompt) = &p.native_prompt
+        && install_first_person_prompt(larp_core::switch::on("LARP_NO_FIRST_PERSON_PROMPT"), || {
+            // SAFETY: the title image is hash-identified and its threads have not started.
+            unsafe { larp_hle::firstperson::native::install(base, prompt) }
+        })
+    {
+        return;
     }
     FIRST_PERSON_STATE.store(base + p.view_state, Ordering::Release);
     FIRST_PERSON_MODE_AT.store(p.view_mode_at, Ordering::Release);
@@ -2249,6 +2268,30 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     } {
         Ok(()) => tracing::debug!("hook: the camera selector at title+{:#x} (first-person view, F7 or the menu)", f.rva),
         Err(e) => tracing::warn!("hook: the camera selector at title+{:#x} not placed: {e}; the first-person option does nothing", f.rva),
+    }
+}
+
+#[cfg(test)]
+mod first_person_prompt_tests {
+    use super::install_first_person_prompt;
+    use larp_hle::firstperson::native::InstallError;
+
+    #[test]
+    fn disabled_prompt_skips_native_install_and_uses_selector() {
+        assert!(!install_first_person_prompt(true, || panic!("native install must be skipped")));
+    }
+
+    #[test]
+    fn enabled_prompt_uses_selector_only_after_safe_failure() {
+        assert!(install_first_person_prompt(false, || Ok(())));
+        assert!(!install_first_person_prompt(false, || Err(InstallError {
+            message: "test".into(),
+            rolled_back: true,
+        })));
+        assert!(install_first_person_prompt(false, || Err(InstallError {
+            message: "test".into(),
+            rolled_back: false,
+        })));
     }
 }
 
