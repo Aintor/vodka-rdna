@@ -97,6 +97,16 @@ jobs:
               read -r state at <<< "$latest"
               [[ "$state" == "pending" ]] || continue
               (( $(date -u +%s) - $(date -u -d "$at" +%s) > 45 * 60 )) || continue
+              # Each start below leaves a "queued" status. After three, stop
+              # spending runs on a commit whose runs keep dying, and say so.
+              tries=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/statuses?per_page=100" \
+                --jq '[.[] | select(.context == "claude-review" and .description == "Claude review queued")] | length')
+              if (( tries >= 3 )); then
+                echo "#$n at ${sha:0:7}: $tries starts never finished; giving up"
+                gh api "repos/$GITHUB_REPOSITORY/statuses/$sha" -f state=error -f context=claude-review \
+                  -f description="Claude review never finished after $tries starts: run it by hand" >/dev/null
+                continue
+              fi
               echo "#$n at ${sha:0:7} has been pending since $at: starting it again"
             fi
             echo "starting a review of #$n at ${sha:0:7}"
