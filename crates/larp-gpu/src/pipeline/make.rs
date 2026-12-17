@@ -1997,8 +1997,8 @@ fn default_workers_for(cpu: &larp_core::cpu::Tuning, ram_gib: Option<u64>) -> us
 }
 
 /// Startup menu-hold burst worker count: every logical processor (capped at
-/// 24, or 32 on the fastest CPUs, and by RAM) while the title waits at its
-/// menu; extra workers past `steady` exit once the hold ends (`larpcity/larp`).
+/// 24 and by RAM) while the title waits at its menu; extra workers past
+/// `steady` exit once the hold ends (`larpcity/larp`).
 fn hold_workers_for(cpu: &larp_core::cpu::Tuning, ram_gib: Option<u64>) -> usize {
     cpu.compile_burst.min(memory_cap(ram_gib)).max(default_workers_for(cpu, ram_gib))
 }

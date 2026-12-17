@@ -61,7 +61,8 @@ impl Microarch {
     pub fn classify(vendor: Vendor, family: u32, model: u32) -> Microarch {
         match vendor {
             Vendor::Amd => match family {
-                0x17 if model == 0x18 || model < 0x30 => Microarch::Zen1,
+                // (below 30h: Zen and Zen+, Picasso's 18h among them)
+                0x17 if model < 0x30 => Microarch::Zen1,
                 0x17 => Microarch::Zen2,
                 0x19 => match model {
                     0x10..=0x1F | 0x60..=0x7F | 0xA0..=0xAF => Microarch::Zen4,
@@ -73,8 +74,10 @@ impl Microarch {
             Vendor::Intel => match family {
                 6 => match model {
                     0x4E | 0x5E | 0x55 | 0x8E | 0x9E | 0xA5 | 0xA6 => Microarch::Skylake,
-                    0x6A | 0x6C | 0x7D | 0x7E | 0x8C | 0x8D | 0x8F | 0xA7 => Microarch::SunnyCove,
-                    0x97 | 0x9A | 0xB7 | 0xBA | 0xBE | 0xBF => Microarch::AlderLake,
+                    0x6A | 0x6C | 0x7D | 0x7E | 0x8C | 0x8D | 0xA7 => Microarch::SunnyCove,
+                    // (8Fh Sapphire Rapids: Golden Cove cores. BEh Alder Lake-N, all
+                    // efficiency cores, is left unknown: no performance core to size by.)
+                    0x8F | 0x97 | 0x9A | 0xB7 | 0xBA | 0xBF => Microarch::AlderLake,
                     0xAA | 0xAC => Microarch::MeteorLake,
                     0xBD | 0xC5 | 0xC6 | 0xCC => Microarch::ArrowLake,
                     _ => Microarch::Unknown,
@@ -305,12 +308,11 @@ impl CpuProfile {
         } else {
             logical * 3 / 4
         }
-        .clamp(2, 32);
+        .clamp(2, 24);
 
-        // At the start menu every thread compiles; past 24 only on CPUs fast
-        // enough that the driver compilers keep up.
-        let burst_cap = if total >= 20.0 { 32 } else { 24 };
-        let compile_burst = logical.clamp(2, burst_cap).max(compile_steady);
+        // At the start menu every thread compiles, 24 at most: each driver
+        // compile holds 400-600 MB (the runtime's RAM cap stops at 24 too).
+        let compile_burst = logical.clamp(2, 24).max(compile_steady);
 
         // In play: by compute, not by threads (MiniXS #501 tuned 2 for a
         // 6-core Zen 3). A hybrid with efficiency cores to spare takes one more.
@@ -327,13 +329,14 @@ impl CpuProfile {
         let in_world_requested = (in_world + 1).clamp(2, 4);
 
         // Offline nothing else runs: every thread on a CPU fast enough per
-        // core, three quarters on a slow one (it still has a desktop).
+        // core, three quarters on a slow one (it still has a desktop); 24 at
+        // most, as at the start menu.
         let offline = if compute.per_core >= 1.0 {
             logical
         } else {
             logical * 3 / 4
         }
-        .clamp(2, burst_cap);
+        .clamp(2, 24);
 
         Tuning {
             compile_steady,
@@ -410,6 +413,8 @@ pub fn detect() -> CpuProfile {
         if t.logical > logical {
             t = scale_topology(t, logical);
         }
+        // Counts are sized by what this process may run on, exactly.
+        t.logical = logical;
         p.topology = t;
     }
     p
@@ -666,6 +671,8 @@ mod tests {
         assert_eq!(Microarch::classify(Vendor::Intel, 6, 0xAA), MeteorLake);
         assert_eq!(Microarch::classify(Vendor::Intel, 6, 0xC6), ArrowLake);
         assert_eq!(Microarch::classify(Vendor::Intel, 0x12, 0x01), ArrowLake);
+        assert_eq!(Microarch::classify(Vendor::Intel, 6, 0x8F), AlderLake); // Sapphire Rapids
+        assert_eq!(Microarch::classify(Vendor::Intel, 6, 0xBE), Unknown); // Alder Lake-N
         assert_eq!(Microarch::classify(Vendor::Intel, 6, 0x3C), Unknown); // Haswell
         assert_eq!(Microarch::classify(Vendor::Other, 6, 0x9E), Unknown);
     }
@@ -706,11 +713,11 @@ mod tests {
         // Ryzen 7 7800X3D: 8C/16T Zen 4.
         let t = cpu(Microarch::Zen4, 8, 0, true).tuning();
         assert_eq!((t.compile_steady, t.in_world, t.offline), (12, 2, 16));
-        // Ryzen 9 9950X: 16C/32T Zen 5, past 24 workers.
+        // Ryzen 9 9950X: 16C/32T Zen 5, 24 workers at most.
         let t = cpu(Microarch::Zen5, 16, 0, true).tuning();
         assert_eq!(
             (t.compile_steady, t.compile_burst, t.in_world, t.offline),
-            (24, 32, 4, 32)
+            (24, 24, 4, 24)
         );
         // Core i7-13700K: 8P+8E, 24 threads; leaves 4 P threads in play.
         let t = cpu(Microarch::AlderLake, 8, 8, true).tuning();
