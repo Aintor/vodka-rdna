@@ -2795,6 +2795,11 @@ enum DredMode {
 fn parse_dred(value: Option<&str>) -> DredMode {
     match value.map(str::trim) {
         None => DredMode::Off,
+        Some(v)
+            if v.is_empty() || ["0", "off", "false"].iter().any(|off| v.eq_ignore_ascii_case(off)) =>
+        {
+            DredMode::Off
+        }
         Some(v) if v.eq_ignore_ascii_case("hw") => DredMode::PageFaults,
         Some(v) if v.eq_ignore_ascii_case("auto") => DredMode::Auto,
         Some(_) => DredMode::Full,
@@ -2820,13 +2825,26 @@ pub(crate) fn dred_hw_on() -> bool {
     dred_mode() != DredMode::Off
 }
 
+fn dred_names_on() -> bool {
+    dred_names_on_mode(dred_mode())
+}
+
 #[test]
 fn automatic_breadcrumbs_are_distinct_from_full_markers_and_faults_only() {
     assert_eq!(parse_dred(None), DredMode::Off);
+    for off in ["0", "off", "false", ""] {
+        assert_eq!(parse_dred(Some(off)), DredMode::Off);
+    }
     assert_eq!(parse_dred(Some(" HW ")), DredMode::PageFaults);
     assert_eq!(parse_dred(Some("Auto")), DredMode::Auto);
     assert_eq!(parse_dred(Some("1")), DredMode::Full);
-    assert_eq!(parse_dred(Some("")), DredMode::Full);
+    assert!(!dred_names_on_mode(DredMode::Auto));
+    assert!(dred_names_on_mode(DredMode::PageFaults));
+    assert!(dred_names_on_mode(DredMode::Full));
+}
+
+fn dred_names_on_mode(mode: DredMode) -> bool {
+    matches!(mode, DredMode::PageFaults | DredMode::Full)
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -2910,7 +2928,7 @@ fn aftermath_wanted() -> bool {
 pub(crate) fn names_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        dred_hw_on() || aftermath_wanted() || std::env::var_os("LARP_NAME_OBJECTS").is_some()
+        dred_names_on() || aftermath_wanted() || std::env::var_os("LARP_NAME_OBJECTS").is_some()
     })
 }
 
@@ -11186,7 +11204,11 @@ impl Host {
     fn removal_data(&self, runs: &[&HostList]) -> String {
         let Ok(dred) = self.device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
             // vkd3d-proton has only the settings, as stubs: no data.
-            return "; no device-removed data or breadcrumbs from this D3D12".to_owned();
+            return if dred_hw_on() {
+                "; no device-removed data or breadcrumbs from this D3D12".to_owned()
+            } else {
+                String::new()
+            };
         };
         let mut text = String::new();
         let mut fault_va = None;

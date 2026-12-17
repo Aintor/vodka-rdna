@@ -1462,8 +1462,14 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
     let hex = raw as u32;
     // crashes.log can include unrelated errors from earlier processes.
     if device_lost(code) {
+        let recovery = match hex {
+            0x887A_0005 | 0x887A_0006 => {
+                "Try turning frame generation off, update the AMD driver, and on 8 GB cards use Series S and close browsers or overlays."
+            }
+            _ => "Restart the game and check for GPU driver updates.",
+        };
         return format!(
-            "GPU device failure (0x{hex:08X}). Check launcher.log for the device removal reason and any GPU breadcrumbs. Include it and crashes.log in your report. Compiled shaders are kept."
+            "GPU device failure (0x{hex:08X}). {recovery} Check launcher.log for the device removal reason and any GPU breadcrumbs. Include it and crashes.log in your report. Compiled shaders are kept."
         );
     }
     let lower = crash_tail.to_ascii_lowercase();
@@ -1607,6 +1613,27 @@ mod tests {
             assert_eq!(value("LARP_FRAME_GENERATION"), Some("off"));
             assert_eq!(value("LARP_ANTI_LAG"), Some("off"));
         }
+        let mut child = Command::new("vodka.exe");
+        child.env_remove("LARP_D3D12_DRED");
+        child.env("LARP_D3D12_DRED", "off");
+        apply_safe_start(&mut child);
+        assert_eq!(
+            child
+                .get_envs()
+                .find(|(key, _)| *key == "LARP_D3D12_DRED")
+                .and_then(|(_, value)| value)
+                .and_then(|value| value.to_str()),
+            Some("off")
+        );
+    }
+
+    #[test]
+    fn device_reset_message_keeps_common_recovery_guidance() {
+        let message = diagnose_exit_code(Kind::Play, Some(0x887A_0006u32 as i32), "");
+        assert!(message.contains("frame generation off"), "{message}");
+        assert!(message.contains("AMD driver"), "{message}");
+        assert!(message.contains("GPU breadcrumbs"), "{message}");
+        assert!(message.contains("crashes.log"), "{message}");
     }
 
     #[test]
