@@ -944,7 +944,7 @@ impl Runner {
                 output.note(format!("Custom env: {pairs}"));
             }
             if safe_start {
-                output.note("Safe start: the last Play ended with a GPU device reset, so this start runs with frame generation and Anti-Lag off. Your settings are unchanged: the next start uses them again.");
+                output.note("Safe start runs once with frame generation and Anti-Lag off. GPU crash diagnostics use automatic breadcrumbs and page faults unless overridden. Your saved settings are unchanged.");
             }
             let result = runner.run(first, &config, &root, &recompile_marker, &mut output);
             let mut safe_next = false;
@@ -1016,7 +1016,7 @@ impl Runner {
                 }
             };
             let message = if safe_next {
-                format!("{message} The next Play starts once with frame generation and Anti-Lag off (safe start).")
+                format!("{message} The next Play requests GPU crash data and turns off frame generation and Anti-Lag for one run.")
             } else {
                 message
             };
@@ -1389,6 +1389,11 @@ fn device_lost(code: Option<i32>) -> bool {
 /// (which win over settings.ini), so the saved settings stay as they are.
 /// Crash-adaptive start after port-gellhorn's idea (624ae4b).
 fn apply_safe_start(child: &mut Command) {
+    // Preserve Diagnostic Mode and custom DRED settings. The launcher may
+    // have explicitly removed an inherited variable in prepare_command.
+    if !child.get_envs().any(|(key, value)| key.to_string_lossy().eq_ignore_ascii_case("LARP_D3D12_DRED") && value.is_some()) {
+        child.env("LARP_D3D12_DRED", "auto");
+    }
     child
         .env_remove("LARP_XESS_FG")
         .env_remove("LARP_MFG_UNLOCKER")
@@ -1455,6 +1460,12 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
         return format!("{} ended unexpectedly", kind.label());
     };
     let hex = raw as u32;
+    // crashes.log can include unrelated errors from earlier processes.
+    if device_lost(code) {
+        return format!(
+            "GPU device failure (0x{hex:08X}). Check launcher.log for the device removal reason and any GPU breadcrumbs. Include it and crashes.log in your report. Compiled shaders are kept."
+        );
+    }
     let lower = crash_tail.to_ascii_lowercase();
     if lower.contains("os error 1455")
         || lower.contains("paging file is too small")
@@ -1478,9 +1489,6 @@ fn diagnose_exit_code(kind: Kind, code: Option<i32>, crash_tail: &str) -> String
             } else {
                 "Crash (0xC0000005 access violation): Try disabling Built-in MFG-Unlocker in Settings -> Upscaling, ensure Windows pagefile is System Managed, and check crashes.log in Open Logs Folder.".into()
             }
-        }
-        0x887A_0005 | 0x887A_0006 => {
-            "GPU Driver Reset / Device Removed (0x887A0005/6): A known AMD issue we are working on: start the game again (compiled shaders are kept). Turn frame generation off, keep the AMD driver up to date, and on 8 GB cards use Series S and close browsers/overlays. Please send crashes.log and the newest boot-*.err in a GitHub issue.".into()
         }
         0xC000_0409 => {
             "Out of VRAM / Pagefile or Integrated GPU selected (0xC0000409): Set vodka.exe to High Performance GPU in Windows Graphics Settings, use Series S, and ensure Windows Virtual Memory (pagefile) is System Managed.".into()
@@ -1580,6 +1588,33 @@ mod tests {
         let message = diagnose_exit_code(Kind::Play, Some(0xE06D_7363_u32 as i32), "");
         assert!(message.contains("Update your AMD driver"), "{message}");
         assert!(!message.contains("exit code"), "{message}");
+    }
+
+    #[test]
+    fn safe_start_requests_only_gpu_diagnostics_and_honors_overrides() {
+        for (setting, expected) in [(None, "auto"), (Some("hw"), "hw"), (Some("1"), "1")] {
+            let mut child = Command::new("vodka.exe");
+            child.env_remove("LARP_D3D12_DRED");
+            if let Some(value) = setting {
+                child.env("LARP_D3D12_DRED", value);
+            }
+            apply_safe_start(&mut child);
+            let value = |key: &str| child.get_envs().find(|(k, _)| *k == key)
+                .and_then(|(_, v)| v).and_then(|s| s.to_str());
+            assert_eq!(value("LARP_D3D12_DRED"), Some(expected));
+            assert_eq!(value("LARP_D3D12_DEBUG"), None);
+            assert_eq!(value("LARP_DIAGNOSTIC"), None);
+            assert_eq!(value("LARP_FRAME_GENERATION"), Some("off"));
+            assert_eq!(value("LARP_ANTI_LAG"), Some("off"));
+        }
+    }
+
+    #[test]
+    fn gpu_exit_takes_priority_over_previous_crash_text() {
+        for code in [0x887A_0005u32, 0x887A_0006, 0x887A_0020] {
+            let message = diagnose_exit_code(Kind::Play, Some(code as i32), "old failure: os error 1455");
+            assert!(message.contains(&format!("0x{code:08X}")), "{message}");
+        }
     }
 
     #[test]

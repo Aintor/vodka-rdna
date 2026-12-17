@@ -1699,6 +1699,9 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
         // SAFETY: a plain query.
         if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
             removed = true;
+            // Keep the device reason visible even after long command dumps
+            // or secondary allocation errors on the suspended device.
+            tracing::error!(reason = %e, "D3D12 device removal reason");
             text.push_str(&format!("; device removed: {e}"));
             log_removal_context();
         }
@@ -1807,15 +1810,14 @@ fn create() -> windows::core::Result<Host> {
             if D3D12GetDebugInterface(&mut dred).is_ok()
                 && let Some(dred) = dred
             {
-                if dred_on() {
+                let breadcrumbs = dred_mode() != DredMode::PageFaults;
+                if breadcrumbs {
                     dred.SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
                 }
                 dred.SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-                tracing::info!(
-                    breadcrumbs = dred_on(),
-                    "D3D12 device-removed data on (LARP_D3D12_DRED{})",
-                    if !dred_on() { "=hw: page faults only" } else { "" }
-                );
+                tracing::info!(breadcrumbs, markers = dred_on(), "D3D12 device removal diagnostics enabled");
+            } else {
+                tracing::warn!("D3D12 device removal diagnostics requested but unavailable");
             }
         }
         let mut device: Option<ID3D12Device> = None;
@@ -2782,28 +2784,49 @@ fn tiles_after_copies() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_TILES_AFTER_COPIES").map_or(true, |v| v.trim() != "0"))
 }
 
-/// Whether device-removed data is on (`LARP_D3D12_DRED`, in every
-/// build): the runtime keeps each list's commands by kind and how far the
-/// card came in it, and names what a faulting address lies in. A diagnostics
-/// build notes every command for it ([`HostList::note_op`]); a build
-/// without, the program of each of the title's draws and dispatches
-/// ([`HostList::note_program`]), so the report of either names the programs
-/// the card stood in.
-/// `LARP_D3D12_DRED=hw` is the lighter mode ([`dred_hw`]), not this.
-pub(crate) fn dred_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("LARP_D3D12_DRED")
-            .is_some_and(|v| !v.to_string_lossy().trim().eq_ignore_ascii_case("hw"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DredMode {
+    Off,
+    PageFaults,
+    Auto,
+    Full,
+}
+
+fn parse_dred(value: Option<&str>) -> DredMode {
+    match value.map(str::trim) {
+        None => DredMode::Off,
+        Some(v) if v.eq_ignore_ascii_case("hw") => DredMode::PageFaults,
+        Some(v) if v.eq_ignore_ascii_case("auto") => DredMode::Auto,
+        Some(_) => DredMode::Full,
+    }
+}
+
+fn dred_mode() -> DredMode {
+    static MODE: OnceLock<DredMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let value = std::env::var_os("LARP_D3D12_DRED");
+        parse_dred(value.as_ref().map(|v| v.to_string_lossy()).as_deref())
     })
 }
 
-/// Hardware DRED (auto-breadcrumbs + page-fault allocation data + resource
-/// names) without disabling `fold_barriers` / `can_park` or emitting markers:
-/// enabled by either `LARP_D3D12_DRED=1` or `LARP_D3D12_DRED=hw`.
+/// Only full DRED inserts per-command markers and changes barrier folding
+/// and list parking. Safe start uses D3D12's automatic breadcrumbs alone
+/// alongside page-fault reporting.
+pub(crate) fn dred_on() -> bool {
+    dred_mode() == DredMode::Full
+}
+
 pub(crate) fn dred_hw_on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").is_some())
+    dred_mode() != DredMode::Off
+}
+
+#[test]
+fn automatic_breadcrumbs_are_distinct_from_full_markers_and_faults_only() {
+    assert_eq!(parse_dred(None), DredMode::Off);
+    assert_eq!(parse_dred(Some(" HW ")), DredMode::PageFaults);
+    assert_eq!(parse_dred(Some("Auto")), DredMode::Auto);
+    assert_eq!(parse_dred(Some("1")), DredMode::Full);
+    assert_eq!(parse_dred(Some("")), DredMode::Full);
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -11163,7 +11186,7 @@ impl Host {
     fn removal_data(&self, runs: &[&HostList]) -> String {
         let Ok(dred) = self.device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
             // vkd3d-proton has only the settings, as stubs: no data.
-            return if dred_hw_on() { "; no device-removed data from this D3D12".to_owned() } else { String::new() };
+            return "; no device-removed data or breadcrumbs from this D3D12".to_owned();
         };
         let mut text = String::new();
         let mut fault_va = None;
@@ -11218,6 +11241,10 @@ impl Host {
                 let index = runs.iter().position(|r| Some(r.list.as_raw()) == ours);
                 progress.push(format!("{done}/{} {index:?}", p.BreadcrumbCount));
                 node = p.pNext;
+            }
+            if progress.is_empty() {
+                text.push_str("; no breadcrumb lists returned");
+                return text;
             }
             text.push_str(&format!("; breadcrumbs (done/count, list) {progress:?}"));
             let mut plain = crumbs.pHeadAutoBreadcrumbNode;
