@@ -59,6 +59,7 @@ pub enum Target {
     TextureDetail,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
+    SwapFaceButtons,
     /// One of the title's screen effects ([`ScreenEffect`]): 0 left out, 1 kept (the
     /// title's own look).
     ScreenEffect(ScreenEffect),
@@ -98,7 +99,7 @@ impl Target {
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else XeSS where its files are there, else FSR"),
             Target::TextureDetail => Some("full"),
-            Target::FirstPerson => Some("off"),
+            Target::SwapFaceButtons | Target::FirstPerson => Some("off"),
             Target::ScreenEffect(_) => Some("on"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
@@ -122,6 +123,7 @@ impl Target {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::SwapFaceButtons
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
@@ -566,6 +568,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the title's shaders are translated with it once, at start"),
         env: Some("LARP_DEPTH_OF_FIELD"),
+    },
+    Setting {
+        key: "swap_face_buttons",
+        page: Page::Picture,
+        label: "Swap A/B and X/Y",
+        about: "Match Nintendo controller labels in the game and this menu. Keyboard bindings stay unchanged.",
+        target: Target::SwapFaceButtons,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "first_person",
