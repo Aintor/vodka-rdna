@@ -136,8 +136,15 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+static SWAP_FACE_BUTTONS: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn swap_face_buttons() -> bool {
+    SWAP_FACE_BUTTONS.load(Ordering::Relaxed)
+}
+
 /// A change waits for the manager's update: the one thing the update's
 /// hook reads while none does.
+
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
 /// Motion blur under frame generation: the title's blur is as long as one of
@@ -323,7 +330,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::OutputSize { .. } => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
-        Target::TextureDetail | Target::FirstPerson => match text.trim() {
+        Target::TextureDetail | Target::SwapFaceButtons | Target::FirstPerson => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -382,6 +389,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NeuralReuse => larp_gpu::nr::ask_reuse(value.unwrap_or(0.0) as u32),
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
+        Target::SwapFaceButtons => SWAP_FACE_BUTTONS.store(value == Some(1.0), Ordering::Relaxed),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         // Read once, at the first translation; the aim vignette by `apps/larp` through
         // [`screen_effect_kept`].
@@ -422,7 +430,8 @@ fn ours_status(target: Target) -> String {
         Target::Hdr => larp_gpu::hdr::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
-        Target::FirstPerson
+        Target::SwapFaceButtons
+        | Target::FirstPerson
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::Field { .. }
@@ -772,6 +781,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::SwapFaceButtons
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode
@@ -812,6 +822,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::SwapFaceButtons
             | Target::FirstPerson
             | Target::ScreenEffect(_)
             | Target::DisplayMode

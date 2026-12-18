@@ -1927,6 +1927,23 @@ const HOOKS: &[Hooks] = &[Hooks {
         select: Function { rva: 0x83_17A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
+        native_prompt: Some(FirstPersonPrompt {
+            pre_toggle_call: 0x422_42BA,
+            pre_toggle_target: 0x20B_9640,
+            register_call: 0x422_426F,
+            register_target: 0x41_7E80,
+            allow_patch: 0x36C_A407,
+            postfx_call: 0x423_8A7D,
+            postfx_target: 0xB2_CB00,
+            prompt_manager: 0xA9B_3E18,
+            prompt_fired: 0x14_C9A0,
+            dominant_director: 0x98C_14E8,
+            gameplay_director: 0x99F_ECE8,
+            set_view_mode: 0x571_1080,
+            preferred_distance: 0x6D_E5D0,
+            apply_distance: 0x571_0FC0,
+            update_presets: 0x422_4500,
+        }),
     }),
     // ja +326h becomes nops (fast mouse turns keep full motion vectors).
     turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
@@ -2118,6 +2135,29 @@ pub struct FirstPerson {
     /// that holds the view mode, a u32 at `view_mode_at` in it.
     pub view_state: usize,
     pub view_mode_at: usize,
+    pub native_prompt: Option<FirstPersonPrompt>,
+}
+
+/// Native camera-menu prompt and view-state hooks for this title image.
+/// Offsets from larpcity/larp first-person (via 0xAuro/NativeFirstPerson,
+/// GPL-3.0-or-later).
+#[derive(Debug, Clone, Copy)]
+pub struct FirstPersonPrompt {
+    pub pre_toggle_call: usize,
+    pub pre_toggle_target: usize,
+    pub register_call: usize,
+    pub register_target: usize,
+    pub allow_patch: usize,
+    pub postfx_call: usize,
+    pub postfx_target: usize,
+    pub prompt_manager: usize,
+    pub prompt_fired: usize,
+    pub dominant_director: usize,
+    pub gameplay_director: usize,
+    pub set_view_mode: usize,
+    pub preferred_distance: usize,
+    pub apply_distance: usize,
+    pub update_presets: usize,
 }
 
 /// Dynamic weather progression and seasonal schedule fixes (`apps/larp`

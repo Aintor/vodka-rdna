@@ -28,6 +28,8 @@
    powershell -ExecutionPolicy Bypass -File .\play.ps1 -Game 'D:\Games\YourGameFolder'
    ```
 
+   When an update is available, the launcher shows the release notes in its update banner.
+
    The game folder is the one that holds `MicrosoftGame.config` and the executable it names. It is remembered, so later starts need only `.\play.ps1`.
 4. **The first start**
    - It downloads VODKA's replacement shaders from [VODKA's own v0.6.1 release](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1), and Microsoft's Direct3D 12 runtime and AMD FidelityFX from their publishers (`get-runtimes.ps1`, which checks each file against a pinned SHA-256; the launcher does the same on its Runtimes page). This repository and its releases hold no shaders.
@@ -89,6 +91,8 @@ For GPU hangs around indirect lighting work, set `$env:LARP_GUARD_RT_DISPATCH = 
 
 For hangs inside indirect mesh draws (seen on RX 7900 XT), set `$env:LARP_GUARD_MESH_INDIRECT = '1'` before launch. Indirect mesh draws then go through the same clamp: a record over 65,535 groups runs empty and y and z are cut to 1. Check the log for `indirect mesh guard recorded`. Off by default.
 
+Indirect argument and count-buffer ranges are checked against their source buffers before host execution. To disable this check for compatibility, set `$env:LARP_REJECT_INDIRECT_RANGES = '0'` before launch; pointer arithmetic overflow is still rejected.
+
 ## Requirements
 
 - **An AMD Radeon card** with Direct3D 12, Shader Model 6.6 and hardware ray tracing. Tested on an RX 7900 XTX only. On NVIDIA, use [VODKA](https://github.com/skuza-oss/vodka) itself.
@@ -107,6 +111,8 @@ For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` fro
 ### GUI launcher
 
 Keep `vodka-launcher.exe` beside `vodka.exe` and open it. Point it to your game folder, install the verified runtimes (including NVIDIA Streamline and built-in **MFG-Unlocker** for RTX 20/30/40 DLSS Frame Generation), customize your theme in **Settings → Game & Paths** (synced live to the in-game `F9` performance HUD, `F10` menu, and Compiling Pipelines banner via `LARP_OVERLAY_THEME`), remap controls in **Settings → Keybinds**, adjust your quick graphics settings on the Play screen, and hit **Play**. Settings auto-save directly to `settings.ini` and the launcher config, and the launcher automatically checks GitHub Releases for SHA-256-verified updates. The launcher uses Microsoft Edge WebView2.
+
+**Settings → Advanced → Custom Environment Variables** includes diagnostic presets with their exact environment values and an explanation beside each button (below it on smaller windows). Click again to remove a preset; the two DRED modes are alternatives. These options are for troubleshooting and can reduce performance or change rendering.
 
 ### Command line
 
@@ -243,6 +249,8 @@ VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boa
 
 - **Live hotkeys:** `F5` Force On-Foot toggle · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center (`auto` 1.5 s / `off` / `on`) · `[` / `]` live AimSensitivity · `F9` performance HUD · `F10` settings & live Controls · `Alt+Enter` borderless fullscreen toggle.
 
+On game build 1.0.2.1, the camera menu also has a first-person prompt. Set `LARP_NO_FIRST_PERSON_PROMPT=1` before launch to disable the native prompt hooks and use the original F7 and F10 first-person controls instead.
+
 ### Deferring upscaler changes
 
 If changing upscaler or render scale in F10 causes a device reset during play, try `$env:LARP_DEFER_UPSCALER_RESET = '1'` before starting the game. F10 still saves both choices, but marks them for the next launch. Restart to apply them. Frame generation and unrelated live options keep their usual behavior.
@@ -319,6 +327,8 @@ To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before l
 
 Keep the shader cache when updating. The first launch can take longer while VODKA refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.
 
+Launcher updates keep compatible shader and pipeline entries and merge newly shipped pipeline lists. To restore clear-on-update behavior, set `LARP_CLEAR_SHADER_CACHE_ON_UPDATE=1` in the launcher's environment before updating; only the cache's `shaders/` and `pipelines/` directories are cleared.
+
 The log reports frame intervals of 65 ms or more after startup. Search for `hitch: frame interval` and `DLSS frame generation: paused`. Times are in milliseconds. The preparation, wait and presentation counters can overlap, so adding them can overstate the delay.
 
 Optional environment variables for troubleshooting are listed below. Restart the game after changing one.
@@ -352,6 +362,8 @@ Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and
 The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and `vodka-znver5.exe` with `-C target-cpu=znver5` (in `<TargetDir>\znver5`; `-NoZen5` leaves it out), and writes `dist\vodka-rdna-win64`, its ZIP, and `dist\SHA256SUMS.txt`. The replacement shaders are not part of it: `scripts\shader-pack.sha256` lists VODKA v0.6.1's, which the launcher and `play.ps1` download. Use `-TargetDir` to choose the Cargo output location or `-SkipBuild` to repackage an existing compatible release build. To run a source build, extract the resulting ZIP outside the checkout and follow the quick start.
 
 For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `vodka-launcher.exe` when available.
+
+For releases, build from the intended release commit with `.\scripts\build-release.ps1` without `-SkipBuild`, then open `vodka-launcher.exe` from the generated package and check that the navigation wordmark and Windows window title say VODKA-RDNA. Publish the verified package and its matching `SHA256SUMS.txt` through the usual release process. Merging a branding change alone does not update an installed launcher; users receive it after a release containing it is installed or offered by the updater.
 
 ## License and credits
 

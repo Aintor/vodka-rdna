@@ -9,7 +9,9 @@
 
 Everything merged into main after 1.4.2-pre.2.
 
+- **VSync with FSR frame generation (#272)**: `LARP_VSYNC=1` now synchronizes both generated and original frames to the display refresh rate.
 - **No colour blotches after the pause menu, map, phone or Alt+Tab (#271, #106, #231, #242)**: on AMD, ray tracing was held back for 60 frames after any stretch without it. Closing a menu then showed coloured blotches over the scene and no sun shadows for about a second. The hold now starts again only after a loading screen (the title builds or rehydrates 256 or more bottom levels during the gap). The first tracing frames on entering the world are still held. `LARP_RT_HOLD_FRAMES=0` still turns it off.
+- **Nintendo-style controller layout (#278)**: turn on “Swap A/B and X/Y” in F10 to match Nintendo button labels. Off by default; keyboard bindings stay unchanged.
 - **Game saves off the game thread (#243, #234)**: autosaves are written by a worker thread, not the title's, removing 300–1400 ms hitches. Reads, deletes and synchronous saves still wait for the writes before them.
 - **Launcher shows the newest AMD driver (#244, #124)**: with several registry entries for one card, the launcher kept the last one it read, sometimes an old driver. It now keeps the highest version.
 - **Descriptor locks (#204, #203)**: 4,096 writer stripes instead of 64, and readers that meet a writer wait on its address instead of spinning (`LARP_DESCRIPTOR_PARK=0` turns the waiting off).

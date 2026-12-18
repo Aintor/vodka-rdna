@@ -453,20 +453,26 @@ fn min_stride(kind: u32) -> Option<u32> {
     }
 }
 
+/// Native execution and optional GPU guards share the same record layout.
+/// Only the guard's scratch allocation needs the additional 32-bit limit.
+pub(crate) fn record_bytes(kind: u32, stride: u32, records: u32) -> Option<u64> {
+    let min = min_stride(kind)?;
+    (stride >= min && stride.is_multiple_of(4)).then_some(u64::from(stride) * u64::from(records))
+}
+
 /// Validates record alignment and returns the scratch byte size `stride * records`.
 fn validate_layout(
     (kind, stride, records): (u32, u32, u32),
     src_offset: u64,
     count_offset: Option<u64>,
 ) -> Option<u64> {
-    let min = min_stride(kind)?;
-    if stride < min || !stride.is_multiple_of(4) || !src_offset.is_multiple_of(4) {
+    let bytes = record_bytes(kind, stride, records)?;
+    if !src_offset.is_multiple_of(4) {
         return None;
     }
     if count_offset.is_some_and(|off| !off.is_multiple_of(4)) {
         return None;
     }
-    let bytes = u64::from(stride).checked_mul(u64::from(records))?;
     (bytes <= u64::from(u32::MAX)).then_some(bytes)
 }
 
@@ -1008,6 +1014,15 @@ mod tests {
         assert_eq!(validate_layout((1, 16, 1), 0, None), None);
         assert_eq!(validate_layout((0, 16, 1), 2, None), None);
         assert_eq!(validate_layout((0, 16, 1), 0, Some(2)), None);
+    }
+
+    #[test]
+    fn native_mesh_records_validate_stride_without_the_scratch_size_limit() {
+        assert_eq!(record_bytes(MESH_KIND, 8, 1), None);
+        assert_eq!(record_bytes(MESH_KIND, 14, 1), None);
+        assert_eq!(record_bytes(MESH_KIND, 16, 2), Some(32));
+        assert_eq!(record_bytes(MESH_KIND, 12, u32::MAX), Some(12 * u64::from(u32::MAX)));
+        assert_eq!(validate_layout((MESH_KIND, 12, u32::MAX), 0, None), None);
     }
 
     #[test]
