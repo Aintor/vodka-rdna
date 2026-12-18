@@ -148,6 +148,7 @@ let updateChecking = false
 let updateInstalling = false
 let updateProgress: UpdateProgress | undefined
 let updateDismissed = false
+let updateNotesOpen = true
 let packages: Package[] = []
 let runtimesChecked = false
 let runtimeRequest = 0
@@ -1006,7 +1007,7 @@ function getTopbarSubtitle(): string {
   switch (tab) {
     case 'Play':
       return ready
-        ? `VODKA v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
+        ? `VODKA-RDNA v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
         : 'Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
@@ -4835,10 +4836,10 @@ function drawUpdateUi(): void {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Checking…</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(updateInfo.latestVersion)}</span>`
-      railBtn.title = `VODKA v${updateInfo.latestVersion} is available — click to install`
+      railBtn.title = `VODKA-RDNA v${updateInfo.latestVersion} is available — click to install`
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
-      railBtn.title = `VODKA v${version} — check for updates (vodka-rdna on GitHub)`
+      railBtn.title = `VODKA-RDNA v${version} — check for updates (vodka-rdna on GitHub)`
     }
   }
 
@@ -4878,7 +4879,7 @@ function drawUpdateUi(): void {
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>VODKA v${esc(updateInfo.latestVersion)} is available</strong>
+          <strong>VODKA-RDNA v${esc(updateInfo.latestVersion)} is available</strong>
           <small>Installed v${esc(updateInfo.currentVersion)}${esc(sizeText)} · Verified with SHA-256 from ${esc(updateInfo.source ?? 'GitHub')}</small>
         </div>
         <div class="update-banner-actions">
@@ -4888,10 +4889,14 @@ function drawUpdateUi(): void {
           </button>
         </div>
       </div>
-      <details class="update-release-notes" open>
+      <details class="update-release-notes"${updateNotesOpen ? ' open' : ''}>
         <summary>${esc(t('Release notes'))}</summary>
         <div>${esc(updateInfo.notes.trim() || t('No release notes were provided.'))}</div>
       </details>`
+    const notes = banner.querySelector<HTMLDetailsElement>('.update-release-notes')
+    notes?.addEventListener('toggle', () => {
+      updateNotesOpen = notes.open
+    })
   }
 }
 
@@ -4910,7 +4915,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     if (info.updateAvailable) {
       updateDismissed = false
     } else if (manual) {
-      setNotice(`VODKA v${info.currentVersion} is up to date.`)
+      setNotice(`VODKA-RDNA v${info.currentVersion} is up to date.`)
     }
   } catch (error) {
     if (manual) setNotice(error, true)
