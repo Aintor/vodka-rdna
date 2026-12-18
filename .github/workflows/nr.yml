@@ -16,28 +16,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  shader:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: The compiled shader is its source's
+        shell: pwsh
+        run: ./native/nr/check_shader.ps1
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - name: Install the cross compiler
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mingw-w64 g++ cmake ninja-build python3 p7zip-full osslsigncode
-      # DLSSNR-AMD at the pinned commit, built: an hour's work that this folder's own sources do not change
-      - id: upstream
-        uses: actions/cache/restore@v4
-        with:
-          path: native/nr/build/DLSSNR-AMD
-          key: dlssnr-amd-9419050-v2
+      # From nothing every time (some 7 minutes), with no cache: what ships is made from the pinned sources in this run.
       - name: Build
         run: NR_JOBS=$(nproc) bash native/nr/build.sh
-      - if: always() && steps.upstream.outputs.cache-hit != 'true' && hashFiles('native/nr/build/DLSSNR-AMD/artifacts/windows/package-build/.done') != ''
-        uses: actions/cache/save@v4
-        with:
-          path: native/nr/build/DLSSNR-AMD
-          key: dlssnr-amd-9419050-v2
       - uses: actions/upload-artifact@v4
         with:
           name: vodka-nr
