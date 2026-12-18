@@ -106,6 +106,11 @@ pub fn asked() -> bool {
     ASKED.load(Relaxed)
 }
 
+/// Whether it is asked for and its library is loaded.
+pub(crate) fn on() -> bool {
+    asked() && API.get().is_some()
+}
+
 /// Frames rebuilt along the motion vectors after each one the network runs
 /// on, 0 to 3: more frames a second for some card memory.
 pub fn ask_reuse(frames: u32) {
