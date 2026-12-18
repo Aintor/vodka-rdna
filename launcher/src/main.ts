@@ -683,6 +683,15 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
       return { disabled: true, offHint: 'Turn on Upscaler Sharpening above to choose RCAS or CAS.' }
     }
   }
+  if (key === 'neural_rendering' || key === 'neural_rendering_scale' || key === 'neural_reuse') {
+    if (isNvidiaGpu() || up === 'off' || up === 'dlss' || up === 'xess') {
+      return { disabled: true, offHint: 'Only on AMD cards with Upscaler set to FSR or Auto.' }
+    }
+    const nr = settingValue('neural_rendering')
+    if (key !== 'neural_rendering' && nr !== 'on') {
+      return { disabled: true, offHint: 'Turn on Neural Rendering above first.' }
+    }
+  }
   if (key === 'frame_generator') {
     if (fgOff) return { disabled: true, offHint: 'Turn on Frame Generation above to choose DLSS, FSR, or XeSS.' }
   }

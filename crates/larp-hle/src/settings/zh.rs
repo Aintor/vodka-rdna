@@ -79,6 +79,18 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
             "DLSS 锐化器",
             "DLSS 锐化滤镜：AMD RCAS (防振铃+降噪，默认) 或 AMD CAS (对比度自适应微对比度)。实时生效。",
         ),
+        "neural_rendering" => (
+            "神经渲染 (DLSS 5)",
+            "实验性功能。在 FSR 输出上运行 DLSS 5 神经渲染网络。支持 RX 7000 和 RX 9000 系列，需要用你自己的 nvngx_dlssnr.dll 提取模型。",
+        ),
+        "neural_rendering_scale" => (
+            "神经渲染分辨率",
+            "设置网络的运行分辨率。数值越低，显卡负担越小，细节也越少。输出分辨率不变。",
+        ),
+        "neural_reuse" => (
+            "神经渲染帧复用",
+            "网络每运行一帧后，重建的帧数。占用更多显存，换取更高帧数；快速运动时画质下降，帧时间也不够均匀。",
+        ),
         "ray_reconstruction" => (
             "光线重建",
             "使用 DLSS 对光追反射与阴影降噪。需要 nvngx_dlssd.dll，启动时配置空间滤波器。",

@@ -49,6 +49,12 @@ pub enum Target {
     Sharpener,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
+    /// Neural rendering on FSR's output (`larp_gpu::nr`): 0 off, 1 on.
+    NeuralRendering,
+    /// Its network's size as a part of the output's: 0.5 to 1.
+    NeuralRenderingScale,
+    /// Frames rebuilt after each one its network runs on: 0 to 3.
+    NeuralReuse,
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 3.
     FrameGeneration,
@@ -91,6 +97,9 @@ impl Target {
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
+            Target::NeuralRendering => Some("off"),
+            Target::NeuralRenderingScale => Some("100%"),
+            Target::NeuralReuse => Some("off"),
             Target::Sharpener => Some("rcas"),
             Target::Reflex => Some("on"),
             Target::AntiLag => Some("on"),
@@ -119,6 +128,9 @@ impl Target {
             | Target::Sharpening
             | Target::Sharpener
             | Target::RayReconstruction
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
+            | Target::NeuralReuse
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
@@ -496,6 +508,36 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: Some("LARP_RR"),
+    },
+    Setting {
+        key: "neural_rendering",
+        page: Page::Picture,
+        label: "Neural Rendering (DLSS 5)",
+        about: "Experimental. Runs the DLSS 5 neural rendering network on FSR's output. RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll.",
+        target: Target::NeuralRendering,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_NEURAL_RENDERING"),
+    },
+    Setting {
+        key: "neural_rendering_scale",
+        page: Page::Picture,
+        label: "Neural Rendering resolution",
+        about: "Sets the network's resolution. Lower settings reduce GPU work and fine detail. The display resolution stays the same.",
+        target: Target::NeuralRenderingScale,
+        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5)],
+        when: When::Now,
+        env: Some("LARP_NEURAL_RENDERING_SCALE"),
+    },
+    Setting {
+        key: "neural_reuse",
+        page: Page::Picture,
+        label: "Neural Rendering frame reuse",
+        about: "Frames rebuilt after each one the network runs on. More frames per second for some card memory; fast motion looks worse, frame times are less even.",
+        target: Target::NeuralReuse,
+        choices: &[c("off", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)],
+        when: When::Now,
+        env: Some("LARP_NEURAL_REUSE"),
     },
     Setting {
         key: "frame_generation",
@@ -877,6 +919,21 @@ mod tests {
         assert!(!title_lists(3440, 1440));
         assert_eq!(ui_plane(3440, 1440), (5160, 2160));
         assert_eq!(output_choice("3440x1441"), None);
+    }
+
+    #[test]
+    fn neural_rendering_is_off_unless_asked_for() {
+        assert_eq!(Target::NeuralRendering.layer_default(), Some("off"));
+        for (key, env, choices) in [
+            ("neural_rendering", "LARP_NEURAL_RENDERING", &["off", "on"][..]),
+            ("neural_rendering_scale", "LARP_NEURAL_RENDERING_SCALE", &["100%", "75%", "50%"]),
+            ("neural_reuse", "LARP_NEURAL_REUSE", &["off", "1", "2", "3"]),
+        ] {
+            let s = SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("no {key}"));
+            assert_eq!(s.env, Some(env));
+            assert!(s.choices.iter().map(|c| c.text).eq(choices.iter().copied()), "{key}");
+            assert!(!s.target.in_block(), "{key}");
+        }
     }
 
     #[test]
