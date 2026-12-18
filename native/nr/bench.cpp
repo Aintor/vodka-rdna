@@ -104,6 +104,14 @@ void move(ID3D12GraphicsCommandList* list, ID3D12Resource* r, D3D12_RESOURCE_STA
     list->ResourceBarrier(1, &b);
 }
 
+// Ends as the game does: nothing of the network's is destroyed (AMD's driver stops a process that does so at its end).
+[[noreturn]] void quit(int code) {
+    std::fflush(stdout);
+    vnr_abandon();
+    TerminateProcess(GetCurrentProcess(), UINT(code));
+    std::abort();
+}
+
 struct Slot {
     ID3D12CommandAllocator* allocator = nullptr;
     ID3D12GraphicsCommandList* list = nullptr;
@@ -286,15 +294,20 @@ int main(int argc, char** argv) {
         vnr_status(&after);
         return after.vram_bytes;
     };
-    if (const int code = play(kWarmup, frames, true)) return code;
+    if (const int code = play(kWarmup, frames, true)) quit(code);
     vnr_status(&status);
     const UINT64 left = let_go();
-    if (play(0, 30, false)) return 4;
+    // Turned off and on while the card still works on its frames, as a player does.
+    for (int round = 0; round < 3; ++round) {
+        if (play(0, 30, false)) quit(4);
+        vnr_release();
+    }
+    if (play(0, 30, false)) quit(4);
     const UINT64 left_again = let_go();
     if (left || left_again) {
         std::fprintf(stderr, "card memory kept after vnr_release: %.0f MB, then %.0f MB\n", double(left) / 1048576.0,
                      double(left_again) / 1048576.0);
-        return 4;
+        quit(4);
     }
     if (const HRESULT removed = device->GetDeviceRemovedReason(); FAILED(removed)) fail("device removed", removed);
 
@@ -317,6 +330,5 @@ int main(int argc, char** argv) {
                 name, status.network, w, h, reuse, double(scale), sorted[sorted.size() / 2], sorted[sorted.size() * 99 / 100],
                 sum / double(ms.size()), double(status.vram_bytes) / 1048576.0, changed ? "true" : "false");
     std::fflush(stdout);
-    vnr_abandon();
-    TerminateProcess(GetCurrentProcess(), changed ? 0 : 3);   // as the game ends: nothing of the network's is destroyed
+    quit(changed ? 0 : 3);
 }
