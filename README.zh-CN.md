@@ -63,6 +63,55 @@ $env:LARP_FG_PACING = 'adaptive'
 
 创建交换链时会选定队列。进入菜单或在游戏内关闭帧生成后，后缓冲区仍由该队列写入。要恢复原有队列，请切换到默认调度模式并重启游戏。
 
+### AMD 上的神经渲染（DLSS 5，实验性）
+
+在 FSR 或 XeSS 的输出画面上运行 NVIDIA 的 DLSS 5 神经渲染网络，支持 **RX 7000 和 RX 9000** 系列，默认关闭。网络的 D3D12 移植来自 mochizuki0323 的 [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD)，本分支在其外面加了一层 `vodka_nr.dll`（`native/nr`）。
+
+**发布包不含模型。** 权重属于 NVIDIA，需要用你自己的 `nvngx_dlssnr.dll`（310.9.16 或 310.8.0）提取。
+
+1. 把 `vodka-nr-win64.zip` 解压到 `vodka.exe` 旁边，应能看到 `nr\vodka_nr.dll`。
+2. 在该文件夹里运行：
+
+   ```powershell
+   .\nr\dlssnr_extract_model.exe 'D:\path\to\nvngx_dlssnr.dll' .\nr\dlssnr-amd
+   ```
+3. 在启动器或 F10 菜单里把**超分辨率**设为 FSR 或 XeSS，再打开**神经渲染 (DLSS 5)**。菜单的状态行会显示耗时，或者说明缺什么。
+
+| 设置项（`settings.ini`） | 环境变量 | 可选值 |
+| --- | --- | --- |
+| `neural_rendering` | `LARP_NEURAL_RENDERING` | `off`（默认）、`on` |
+| `neural_rendering_scale` | `LARP_NEURAL_RENDERING_SCALE` | `100%`、`75%`、`50%`：网络的运行分辨率 |
+| `neural_reuse` | `LARP_NEURAL_REUSE` | `off`、`1`、`2`、`3`：网络每运行一帧后重建的帧数 |
+
+`LARP_NR_PATH` 可指定 `nr` 以外的文件夹。关闭后显存会归还。网络无法处理的帧保持超分后的原画面。
+
+**性能开销**：在游戏之外测得的每帧 GPU 时间（RX 7900 XTX，1920×1080，`nr_bench.exe`，2026-12-18；测法以及 1440p、4K 数据见 [native/nr/BENCH.md](native/nr/BENCH.md)）：
+
+| 网络 | 平均 | 显存 |
+| --- | ---: | ---: |
+| 100% | 9.4 ms | 826 MB |
+| 75% | 5.6 ms | 649 MB |
+| 50% | 3.3 ms | 489 MB |
+| 100%，复用 1 帧 | 5.7 ms | 1461 MB |
+| 100%，复用 3 帧 | 3.3 ms | 1461 MB |
+
+建议先用 **75%**。帧复用也能用显存换帧数，但帧时间不均匀（约 10 ms 与 1 ms 交替），快速运动时画质也会下降。
+
+**游戏内帧数**：RX 7900 XTX，1920×1080 原生分辨率，FSR，通过远程桌面，每组只跑了一次，仅供初步参考（2026-12-18）：
+
+| 网络 | 平均帧数 |
+| --- | ---: |
+| 关闭 | 52 |
+| 100% | 35 |
+| 100%，复用 1 帧 | 41 |
+| 100%，复用 3 帧 | 46 |
+
+**颜色：** 这里之前写过帧复用会让画面偏蓝。那是拿不同运行的截图对比得出的，镜头朝向并不相同。用同一张固定画面测试，帧复用对平均颜色的影响最多约 1%；在游戏里同一次运行中切换，也没有发现偏色（2026-12-18）。
+
+**搭配 XeSS：** 1920×1080 原生分辨率、100%，跑了一次 90 秒，平均 37 帧，没有报错。
+
+**尚未测试：** 帧生成与网络同时使用、从较低分辨率超分时使用网络、XeSS 之后的帧复用、其他场景，以及 RX 7900 XTX 以外的显卡。
+
 ## 社区
 
 - Discord：[discord.gg/UbvZsSkxz](https://discord.gg/UbvZsSkxz)
@@ -116,4 +165,5 @@ VODKA 自带的功能说明（超宽屏、键鼠操作、后期特效开关、Mo
 vodka-rdna 和 VODKA 一样，使用 **GPL-3.0-or-later** 许可证。
 
 - **VODKA**（skuza 及贡献者）是本分支的基础：除了上面的 AMD 改动，其余全部来自他们。[skuza-oss/vodka](https://github.com/skuza-oss/vodka)
+- 神经渲染网络的 AMD 移植来自 mochizuki0323 的 **DLSSNR-AMD**（MIT），其中 RDNA 3 部分基于 **mauri870** 的 DLSSNR-RDNA3 和 **TheAutomatic** 的工作，HDR 处理来自 **RenoDX**（MIT）。[DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD)
 - AMD 兼容措施移植自 **larpcity/larp** 的 AMD 版本和 **iceboerg00/larp-amd**。
