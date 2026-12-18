@@ -19,11 +19,25 @@ if [[ ! -d "$src/.git" ]]; then
 fi
 git -C "$src" checkout -q "$commit"
 cd -- "$src"
-# The one thing its downloads take by "latest" and not by commit or SHA-256 (DXVK, for its DX9 route; not in our package)
-export NR_GE_PROTON=GE-Proton11-19
 package=artifacts/windows/package-build
 if [[ ! -f "$package/.done" ]]; then
+    # Its downloads are by commit or SHA-256 but for two, which are fetched here first, so that it finds them: DXVK, by
+    # the release's name, and the Vulkan loader, by a tag. Both are for routes of its own; neither is in our package.
+    export NR_GE_PROTON=GE-Proton11-19
+    downloads=artifacts/ref/downloads
+    mkdir -p "$downloads"
+    proton=$downloads/$NR_GE_PROTON-x86_64.tar.gz
+    curl -fsSL --retry 3 -o "$proton" \
+        "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/$NR_GE_PROTON/$NR_GE_PROTON-x86_64.tar.gz"
+    echo "84f8a906b3bf0597489050ddc709f205ba13668debeb412e26c921675b877f9f  $proton" | sha256sum -c --quiet -
+    loader=artifacts/ref/Vulkan-Loader   # v1.4.357
+    if [[ ! -d "$loader" ]]; then
+        git init -q "$loader"
+        git -C "$loader" fetch -q --depth 1 https://github.com/KhronosGroup/Vulkan-Loader.git 5f157b62e333c63260d05d81bf66faa216ab0fb8
+        git -C "$loader" checkout -q FETCH_HEAD
+    fi
     bash fetch_deps.sh --windows
+    rm -f -- "$proton"
     bash windows/build/build_package.sh
     touch "$package/.done"
 fi
