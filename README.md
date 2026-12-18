@@ -186,7 +186,7 @@ Runs NVIDIA's DLSS 5 neural rendering network on the output of FSR or XeSS, on *
 
 **No model is shipped.** The weights are NVIDIA's: you make them from an `nvngx_dlssnr.dll` of your own, version 310.9.16 or 310.8.0.
 
-1. Extract `vodka-nr-win64.zip` beside `vodka.exe`, so that there is `nr\vodka_nr.dll`.
+1. Download `vodka-nr-win64.zip` from the [release page](https://github.com/VGLALALA/vodka-rdna/releases) (1.4.2-pre.4 or later; the launcher's updater does not fetch it) and extract it beside `vodka.exe`, so that there is `nr\vodka_nr.dll`.
 2. In that folder, run:
 
    ```powershell

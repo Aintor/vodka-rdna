@@ -1,17 +1,40 @@
 # Changelog
 
-## Unreleased
+## 1.4.2-pre.4 — experimental DLSS 5 neural rendering on AMD, caches kept across updates, faster AMD compute shaders, first-person in the camera menu
 
-- **Neural Rendering (DLSS 5) on AMD, experimental, off by default**: the network runs on the output of FSR or XeSS on RX 7000 and RX 9000 cards, through `vodka_nr.dll` (`vodka-nr-win64.zip`, built from DLSSNR-AMD). No model is shipped: each player makes it from an `nvngx_dlssnr.dll` of their own. Settings `neural_rendering`, `neural_rendering_scale` and `neural_reuse`. Tried in the game after FSR and after XeSS, on one RX 7900 XTX.
-- **`LARP_GPU=high`**: uses the card with the most memory instead of the one Windows picks for the program.
+Everything merged into main after 1.4.2-pre.3.
+
+**Download the newest zip files.** Neural rendering needs this version's `vodka-rdna-win64.zip` and the separate `vodka-nr-win64.zip`, extracted beside `vodka.exe`. The launcher's updater fetches only the first, so get `vodka-nr-win64.zip` from the release page yourself.
+
+- **Neural Rendering (DLSS 5) on AMD, experimental, off by default (#329)**: the network runs on the output of FSR or XeSS on RX 7000 and RX 9000 cards, through `vodka_nr.dll` (in `vodka-nr-win64.zip`, built from DLSSNR-AMD). No model is shipped: each player makes it from an `nvngx_dlssnr.dll` of their own. Settings `neural_rendering`, `neural_rendering_scale` and `neural_reuse`. Tried in the game after FSR and after XeSS, on one RX 7900 XTX.
+- **Shader and pipeline caches kept across updates (#263)**: updating no longer deletes the shader and pipeline caches or forces a full Prepare Shaders. Compatible entries are reused; a newly shipped pipeline list is merged into the learned one, and Play prepares first only when that list changed. `LARP_CLEAR_SHADER_CACHE_ON_UPDATE=1` brings back the old clear.
+- **Faster AMD compute shaders (#159)**: on AMD, wave-uniform `WaveReadLaneFirst` is kept and loop limits on jump latches exit through the loop's natural exit. On a Radeon 890M this cut register spills in most pipelines and the top compute shaders' time by about 22% while driving. On by default for AMD only; `LARP_UNIFORM_FIRST_LANE=0` and `LARP_LOOP_EXIT=0` turn them off. Translated shaders are rebuilt once.
+- **First-person in the game's camera menu (#286)**: on game build 1.0.2.1 the native camera prompt offers first person on controller and keyboard, kept in sync with F7 and the Picture setting. `LARP_NO_FIRST_PERSON_PROMPT=1` goes back to the F7/F10 selector only.
+- **Fewer stutters from the sparse check (#325, #237)**: the per-submission sparse residency check (diagnostic only) is now off by default. `LARP_SPARSE_CHECK=1` turns it on.
+- **Frame generation**:
+  - VSync with FSR frame generation (#308, #272): `LARP_VSYNC=1` now synchronizes both generated and original frames to the display refresh rate.
+  - F10's Frame Generation Off now pauses XeSS frame generation at once (#321, #228).
+  - Adaptive FSR pacing no longer treats successful DXGI Present statuses as failures (#297).
+  - With frame generation off for the whole run (safe start or `LARP_FRAME_GENERATION=off`), AMD's FSR frame generation swap chain is no longer used (#322, #162).
+- **Controls**:
+  - Nintendo-style controller layout (#309, #278): turn on “Swap A/B and X/Y” in F10 to match Nintendo button labels. Off by default; keyboard bindings stay unchanged.
+  - On the map, a key press gives the cursor back to the keyboard, so the selected item's info stays open (#323, #119).
+- **GPU safety**:
+  - ExecuteIndirect argument and count ranges are checked against their own buffers before use (#265). `LARP_REJECT_INDIRECT_RANGES=0` turns it off.
+  - After a GPU reset, safe start asks for D3D12 automatic breadcrumbs and page-fault reports, and the launcher reports the current device exit before older crash history (#264).
+- **Launcher**:
+  - Branded VODKA-RDNA; the update banner shows the release notes, and each diagnostic preset has a description and its exact value (#291).
+  - Downloads use the proxy set in Windows Internet Options (#326, #313).
+  - PC Setup flags an incomplete `shader-replace` folder, the cause of broken reflections and mirrors (#319, #158).
+  - The Console tab says why the Zen 5 build was not used (#320, #232).
+- **`LARP_GPU=high` (#329)**: uses the card with the most memory instead of the one Windows picks for the program.
+- **Build**: CI runs the launcher's tests and build with a pinned pnpm (#290).
 
 ## 1.4.2-pre.3 — no colour blotches after menus, saves off the game thread, newest AMD driver shown, opt-in FSR frame pacing
 
 Everything merged into main after 1.4.2-pre.2.
 
-- **VSync with FSR frame generation (#272)**: `LARP_VSYNC=1` now synchronizes both generated and original frames to the display refresh rate.
 - **No colour blotches after the pause menu, map, phone or Alt+Tab (#271, #106, #231, #242)**: on AMD, ray tracing was held back for 60 frames after any stretch without it. Closing a menu then showed coloured blotches over the scene and no sun shadows for about a second. The hold now starts again only after a loading screen (the title builds or rehydrates 256 or more bottom levels during the gap). The first tracing frames on entering the world are still held. `LARP_RT_HOLD_FRAMES=0` still turns it off.
-- **Nintendo-style controller layout (#278)**: turn on “Swap A/B and X/Y” in F10 to match Nintendo button labels. Off by default; keyboard bindings stay unchanged.
 - **Game saves off the game thread (#243, #234)**: autosaves are written by a worker thread, not the title's, removing 300–1400 ms hitches. Reads, deletes and synchronous saves still wait for the writes before them.
 - **Launcher shows the newest AMD driver (#244, #124)**: with several registry entries for one card, the launcher kept the last one it read, sometimes an old driver. It now keeps the highest version.
 - **Descriptor locks (#204, #203)**: 4,096 writer stripes instead of 64, and readers that meet a writer wait on its address instead of spinning (`LARP_DESCRIPTOR_PARK=0` turns the waiting off).

@@ -69,7 +69,7 @@ $env:LARP_FG_PACING = 'adaptive'
 
 **发布包不含模型。** 权重属于 NVIDIA，需要用你自己的 `nvngx_dlssnr.dll`（310.9.16 或 310.8.0）提取。
 
-1. 把 `vodka-nr-win64.zip` 解压到 `vodka.exe` 旁边，应能看到 `nr\vodka_nr.dll`。
+1. 从[发布页](https://github.com/VGLALALA/vodka-rdna/releases)下载 `vodka-nr-win64.zip`（1.4.2-pre.4 或更新版本；启动器的更新功能不会下载它），解压到 `vodka.exe` 旁边，应能看到 `nr\vodka_nr.dll`。
 2. 在该文件夹里运行：
 
    ```powershell
