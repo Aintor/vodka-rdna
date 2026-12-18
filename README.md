@@ -223,9 +223,11 @@ Start with **75%**. Frame reuse trades card memory for frames per second too, bu
 | 100%, 1 reused frame | 41 |
 | 100%, 3 reused frames | 46 |
 
-**Known:** in the one run compared so far (a night scene, 100%, 1 reused frame) the picture was clearly bluer than without the network; at 75% without reuse it was not. The cause is not found yet, so leave frame reuse off.
+**Colours:** an earlier note here said frame reuse made the picture bluer. That came from comparing separate runs whose camera pointed elsewhere. On one fixed picture, reuse changes the average colour by about 1% at most, and switching it during one run in the game showed no shift either (2026-12-18).
 
-**Not tested yet:** XeSS with the network, frame generation with it, other scenes, and any card but the RX 7900 XTX.
+**With XeSS:** one 90-second run at 1920×1080 native, 100%, averaged 37 FPS with no errors.
+
+**Not tested yet:** frame generation with the network, upscaling from a lower resolution with it, frame reuse after XeSS, other scenes, and any card but the RX 7900 XTX.
 
 ### PC Setup
 

@@ -23,6 +23,7 @@ package=artifacts/windows/package-build
 if [[ ! -f "$package/.done" ]]; then
     # Its downloads are by commit or SHA-256 but for two, which are fetched here first, so that it finds them: DXVK, by
     # the release's name, and the Vulkan loader, by a tag. Both are for routes of its own; neither is in our package.
+    # (The loader's own build still takes Vulkan-Headers by its tag, v1.4.357: to build that loader, nothing else.)
     export NR_GE_PROTON=GE-Proton11-19
     downloads=artifacts/ref/downloads
     mkdir -p "$downloads"
