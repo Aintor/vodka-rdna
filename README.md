@@ -198,6 +198,8 @@ VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boa
 
 - **Live hotkeys:** `F5` Force On-Foot toggle · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center (`auto` 1.5 s / `off` / `on`) · `[` / `]` live AimSensitivity · `F9` performance HUD · `F10` settings & live Controls · `Alt+Enter` borderless fullscreen toggle.
 
+On game build 1.0.2.1, the camera menu also has a first-person prompt. Set `LARP_NO_FIRST_PERSON_PROMPT=1` before launch to disable the native prompt hooks and use the original F7 and F10 first-person controls instead.
+
 ### Deferring upscaler changes
 
 If changing upscaler or render scale in F10 causes a device reset during play, try `$env:LARP_DEFER_UPSCALER_RESET = '1'` before starting the game. F10 still saves both choices, but marks them for the next launch. Restart to apply them. Frame generation and unrelated live options keep their usual behavior.

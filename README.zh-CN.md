@@ -44,6 +44,8 @@
 
 超分辨率、帧生成等设置在游戏内 **F10** 菜单和 `settings.ini` 里。AMD 显卡请用 FSR；DLSS 相关选项需要 NVIDIA 显卡。启动器和 `play.ps1` 共用同一个位置：存档和设置在 `%APPDATA%\app.vglalala.vodka-rdna\data`（如果游戏 exe 旁边有 `data` 文件夹，则用那个），缓存在 `%APPDATA%\app.vglalala.vodka-rdna\cache`。
 
+游戏版本 1.0.2.1 的相机菜单也有第一人称提示，支持手柄和键盘。启动前设置环境变量 `LARP_NO_FIRST_PERSON_PROMPT=1` 可关闭原生提示及其钩子，仍可使用 **F7** 和 **F10** 菜单切换第一人称视角。
+
 **遇到问题**：请到 [Issues](https://github.com/VGLALALA/vodka-rdna/issues) 反馈，附上显卡型号、驱动版本和该 `data` 文件夹里游戏目录下的 `crashes.log`。
 
 ### 手动 FSR 2× 帧生成的自适应帧调度（实验性）
