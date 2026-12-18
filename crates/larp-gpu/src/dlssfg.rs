@@ -1436,12 +1436,12 @@ impl Presenting {
         // A prepared original may wait on the pacing thread or be cancelled.
         // Mark only an image that is about to be presented, on this thread.
         crate::antilag::frame_type(matches!(shown, Shown::Generated(_)));
-        // At interval 0, tearing allowed where the system can: a present that
-        // waits a vblank here holds the presenting lock and the title's next
-        // frame behind it. Our pacer times the pictures instead.
         // Adapted from Project ReVIve (vx-gpu/src/dlssfg.rs `present`), GPL-3.0.
+        // Both FSR pacers space pictures by frame time, not display refresh.
+        // Only explicit VSync should wait for vblank under the presenting lock.
+        let (sync_interval, flags) = crate::host::present_params();
         // SAFETY: our swap chain, ordered after the current buffer's copy.
-        let result = unsafe { self.swap_chain.Present(0, crate::host::present_flags()) };
+        let result = unsafe { self.swap_chain.Present(sync_interval, flags) };
         crate::host::presented(result);
         if adaptive_flip_failed(self.flip_queue.is_some(), result) {
             if let Some(host) = crate::host::host() {

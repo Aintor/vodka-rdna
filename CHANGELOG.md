@@ -4,6 +4,7 @@
 
 Everything merged into main after 1.4.2-pre.2.
 
+- **VSync with FSR frame generation (#272)**: `LARP_VSYNC=1` now synchronizes both generated and original frames to the display refresh rate.
 - **No colour blotches after the pause menu, map, phone or Alt+Tab (#271, #106, #231, #242)**: on AMD, ray tracing was held back for 60 frames after any stretch without it. Closing a menu then showed coloured blotches over the scene and no sun shadows for about a second. The hold now starts again only after a loading screen (the title builds or rehydrates 256 or more bottom levels during the gap). The first tracing frames on entering the world are still held. `LARP_RT_HOLD_FRAMES=0` still turns it off.
 - **Game saves off the game thread (#243, #234)**: autosaves are written by a worker thread, not the title's, removing 300–1400 ms hitches. Reads, deletes and synchronous saves still wait for the writes before them.
 - **Launcher shows the newest AMD driver (#244, #124)**: with several registry entries for one card, the launcher kept the last one it read, sometimes an old driver. It now keeps the highest version.
