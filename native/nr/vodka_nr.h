@@ -16,8 +16,8 @@ struct ID3D12Resource;
 
 #define VNR_ABI 2u
 
-// vnr_record's results: the network ran; it is not ready yet (building, or its check runs) and nothing was recorded;
-// it does not run (vnr_status says why).
+// vnr_record's results: the network ran; it is not ready yet (building, or its check runs); it does not run
+// (vnr_status says why). The last two leave the picture as it was.
 enum { VNR_RAN = 0, VNR_WAITING = 1, VNR_FAILED = 2 };
 // VnrFrame::flags
 enum { VNR_HDR = 1, VNR_DEPTH_INVERTED = 2, VNR_RESET = 4, VNR_AUTO_EXPOSURE = 8 };
@@ -58,8 +58,8 @@ typedef struct VnrStatus {
 VNR_API uint32_t vnr_abi(void);
 // Once, before the first frame. 0: ready to be given frames.
 VNR_API uint32_t vnr_create(struct ID3D12Device* device);
-// Records into the frame's list, whose compute state is the caller's to restore. `token`, when not 0, goes to
-// vnr_frame_done once the list has run or was dropped.
+// Records into the frame's list, whose compute state is the caller's to restore, whatever it returns. `token`, when
+// not 0, goes to vnr_frame_done once the list has run or was dropped.
 VNR_API uint32_t vnr_record(const VnrFrame* frame, uint64_t* token);
 VNR_API void vnr_frame_done(uint64_t token);
 // Lets go of the networks and everything made for them, and of any refusal it holds on to; the next record starts

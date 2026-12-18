@@ -92,7 +92,8 @@ uint32_t record(const VnrFrame& in) {
     f.auto_exposure = (in.flags & VNR_AUTO_EXPOSURE) != 0;
     f.create_flags_known = 1;
     f.waiting = &waiting;
-    if (direct::evaluate_backend(f)) return VNR_RAN;
+    // (taken, but the picture is as it was: a part could not be made, or frame reuse cannot run)
+    if (direct::evaluate_backend(f)) return direct::backend_produced() ? VNR_RAN : VNR_FAILED;
     return waiting ? VNR_WAITING : VNR_FAILED;
 }
 
@@ -149,15 +150,16 @@ uint32_t vnr_record(const VnrFrame* frame, uint64_t* token) {
     Recording recording;
     try {
         result = record(*frame);
-        g_why = result == VNR_RAN ? std::string() : direct::status().backend;
+        g_why.clear();
+        if (result == VNR_FAILED) g_why = direct::backend_net_status().reuse_note;
+        if (result != VNR_RAN && g_why.empty()) g_why = direct::status().backend;
     } catch (const std::exception& e) {
         g_why = e.what();
     }
-    // A failed record may have left commands that name its resources: only one that waits has none.
-    if (result != VNR_WAITING) {
-        *token = g_next_token++;
-        g_tickets.emplace(*token, g_current);
-    }
+    // Whatever came of it: the backend books every frame it is given, one that waits too, and keeps what it retires
+    // until all it booked are done.
+    *token = g_next_token++;
+    g_tickets.emplace(*token, g_current);
     return result;
 }
 
@@ -193,7 +195,7 @@ void vnr_status(VnrStatus* out) {
     nr::vram::totals(held);
     for (const auto& owner : held) for (const uint64_t bytes : owner) out->vram_bytes += bytes;
     copy_text(out->network, sizeof out->network, direct::status().network);
-    copy_text(out->why, sizeof out->why, g_why.empty() ? net.reuse_note : g_why);
+    copy_text(out->why, sizeof out->why, g_why);
 }
 
 void vnr_abandon(void) { direct::abandon_at_exit(); }
