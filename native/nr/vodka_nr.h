@@ -14,7 +14,7 @@ struct ID3D12Device;
 struct ID3D12GraphicsCommandList;
 struct ID3D12Resource;
 
-#define VNR_ABI 1u
+#define VNR_ABI 2u
 
 // vnr_record's results: the network ran; it is not ready yet (building, or its check runs) and nothing was recorded;
 // it does not run (vnr_status says why).
@@ -30,8 +30,9 @@ typedef struct VnrFrame {
     uint32_t size;   // sizeof(VnrFrame)
     uint32_t flags;
     struct ID3D12GraphicsCommandList* list;
-    struct ID3D12Resource* output;     // worked on in place: UNORDERED_ACCESS before and after
-    struct ID3D12Resource* depth;      // these three in NON_PIXEL_SHADER_RESOURCE
+    struct ID3D12Resource* output;     // worked on in place; it and the exposure in COMMON before and after, the
+                                       // state legacy and enhanced barriers may both name
+    struct ID3D12Resource* depth;      // these two in NON_PIXEL_SHADER_RESOURCE
     struct ID3D12Resource* motion;
     struct ID3D12Resource* exposure;   // or null
     uint32_t width, height;            // the output's
@@ -61,6 +62,9 @@ VNR_API uint32_t vnr_create(struct ID3D12Device* device);
 // vnr_frame_done once the list has run or was dropped.
 VNR_API uint32_t vnr_record(const VnrFrame* frame, uint64_t* token);
 VNR_API void vnr_frame_done(uint64_t token);
+// Lets go of the networks and everything made for them, and of any refusal it holds on to; the next record starts
+// afresh. What lists still running use goes once they are done: called again until it returns 0, nothing held.
+VNR_API uint32_t vnr_release(void);
 VNR_API void vnr_status(VnrStatus* out);
 // The process ends: everything is left as it is.
 VNR_API void vnr_abandon(void);

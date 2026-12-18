@@ -24,6 +24,10 @@
 
 namespace direct = nr::pe::d3d12_passthrough;
 
+namespace nr::pe::d3d12_passthrough {
+bool vodka_release();   // backend_release.cpp
+}
+
 namespace {
 
 std::recursive_mutex g_lock;   // the caller records on several threads
@@ -57,7 +61,7 @@ uint32_t record(const VnrFrame& in) {
     f.device = g_device;
     f.cmd = in.list;
     f.color = f.output = in.output;
-    f.color_state = f.output_state = int(D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    f.color_state = f.output_state = int(D3D12_RESOURCE_STATE_COMMON);
     f.width = in.width;
     f.height = in.height;
     f.intensity = f.local_tone = f.local_structure = 1.0f;
@@ -82,7 +86,7 @@ uint32_t record(const VnrFrame& in) {
     f.renodx_after_upscale = 1;
     f.renodx_fast_motion = in.motion != nullptr;
     f.exposure = in.exposure;
-    f.exposure_state = int(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    f.exposure_state = int(D3D12_RESOURCE_STATE_COMMON);
     f.pre_exposure = in.pre_exposure;
     f.exposure_scale = 1.0f;
     f.auto_exposure = (in.flags & VNR_AUTO_EXPOSURE) != 0;
@@ -164,6 +168,17 @@ void vnr_frame_done(uint64_t token) {
     it->second->submitted([] { return true; });
     it->second->seal();
     g_tickets.erase(it);
+}
+
+uint32_t vnr_release(void) {
+    std::lock_guard<std::recursive_mutex> guard(g_lock);
+    g_why.clear();
+    try {
+        return direct::vodka_release() ? 0 : 1;
+    } catch (const std::exception& e) {
+        g_why = e.what();
+        return 0;
+    }
 }
 
 void vnr_status(VnrStatus* out) {

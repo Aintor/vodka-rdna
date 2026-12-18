@@ -7,7 +7,7 @@
 # No model and no file of NVIDIA's goes in; the last step checks. Nothing is deleted: out/nr must not be there yet.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-commit=9419050
+commit=94190508acf079c8aa330c7bd2d778fdc0ca24b9
 src=$here/build/DLSSNR-AMD
 dest=$here/out/nr
 [[ ! -e "$dest" ]] || { echo "$dest is there already: move it away first" >&2; exit 1; }
@@ -30,13 +30,13 @@ objects=artifacts/windows/asi
 cxx=x86_64-w64-mingw32-g++
 flags=(-std=c++17 -O2 -DNDEBUG -DVNR_BUILD -DNR_INT4=1 -Itoolchain/Vulkan-Headers/include -Iwindows/src -Iwindows/src/core
        -Iwindows/src/pe -I"$objects" -I"$here")
-for unit in vodka_nr direct_state stubs; do
+for unit in vodka_nr direct_state stubs backend_release; do
     "$cxx" "${flags[@]}" -c "$here/$unit.cpp" -o "$out/$unit.o"
 done
 
-# DLSSNR-AMD's plugin without its entry, menu, capture and hooks
-objs=("$out/vodka_nr.o" "$out/direct_state.o" "$out/stubs.o")
-for name in d3d12_passthrough d3d12_passthrough_backend d3d12_passthrough_net renodx_d3d12 frame_reuse_d3d12 nr_wilsjo2 \
+# DLSSNR-AMD's plugin without its entry, menu, capture and hooks (its backend is in backend_release.o)
+objs=("$out/vodka_nr.o" "$out/direct_state.o" "$out/stubs.o" "$out/backend_release.o")
+for name in d3d12_passthrough d3d12_passthrough_net renodx_d3d12 frame_reuse_d3d12 nr_wilsjo2 \
             model session bridge d3d12split config interop vram_ledger log crash vkdevice nr_runtime nr_native_plan \
             nr_renodx nr_frame_reuse renodx_route screenshot mh_hook mh_buffer mh_trampoline mh_hde; do
     objs+=("$objects/$name.o")
@@ -52,6 +52,9 @@ cp -r -- "$package/package/dlssnr-amd" "$dest/"
 cp -- "$package/package/model-tools/dlssnr_extract_model.exe" "$dest/"
 cp -- LICENSE "$dest/licenses/DLSSNR-AMD.txt"
 cp -- THIRD_PARTY.md "$dest/licenses/DLSSNR-AMD-THIRD_PARTY.md"
+cp -- windows/shaders/renodx/LICENSE "$dest/licenses/RenoDX.txt"
+cp -- windows/shaders/passes/include/fsr1/LICENSE.txt "$dest/licenses/AMD-FSR1.txt"
+cp -- artifacts/ref/DLSS5-Feeder/external/minhook/LICENSE.txt "$dest/licenses/MinHook.txt"
 find "$package/package" -iname '*LICENSE*' -type f ! -path '*/dlssnr-amd/*' | while IFS= read -r f; do
     cp -- "$f" "$dest/licenses/$(basename -- "$(dirname -- "$f")")-$(basename -- "$f")"
 done

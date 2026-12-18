@@ -1,6 +1,7 @@
 // nr_bench.exe <width> <height> <frames> <reused frames> [scale]: vodka_nr.dll outside the game, on the card with the
 // most memory. One line of JSON, and exit code 0 when the network ran and changed the picture; 2: it never ran;
-// 3: the picture came back as it was; 1: anything else.
+// 3: the picture came back as it was; 4: it kept card memory after vnr_release, or did not run again after it;
+// 1: anything else.
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
@@ -208,9 +209,11 @@ int main(int argc, char** argv) {
     };
 
     bool first = true, changed = false;
-    int ran = 0;
+    UINT64 n = 0;
+    // `count` frames with the network after `warm` of them; the last is read back and they are timed when `keep`.
+    const auto play = [&](int warm, int count, bool keep) -> int {
     ULONGLONG last_ran = GetTickCount64();
-    for (UINT64 n = 0; ran < kWarmup + frames; ++n) {
+    for (int ran = 0; ran < warm + count; ++n) {
         const UINT i = UINT(n % kSlots);
         Slot& s = slots[i];
         land(i);
@@ -223,7 +226,7 @@ int main(int argc, char** argv) {
             move(s.list, depth.texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         }
         copy(s.list, colour);
-        move(s.list, colour.texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        move(s.list, colour.texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
 
         VnrFrame f{};
         f.size = sizeof f;
@@ -246,15 +249,16 @@ int main(int argc, char** argv) {
         first = false;
         bool last = false;
         if (result == VNR_RAN) {
-            s.timed = ++ran > kWarmup;
-            last = ran == kWarmup + frames;
+            s.timed = ++ran > warm && keep;
+            last = ran == warm + count && keep;
             last_ran = GetTickCount64();
         }
         if (last) {
-            move(s.list, colour.texture, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            move(s.list, colour.texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
             copy(s.list, colour, back);
+            move(s.list, colour.texture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         } else {
-            move(s.list, colour.texture, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+            move(s.list, colour.texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
         }
         check(s.list->Close(), "close");
         ID3D12CommandList* lists[] = {s.list};
@@ -270,8 +274,28 @@ int main(int argc, char** argv) {
             Sleep(5);
         }
     }
+    return 0;
+    };
+    // Everything given back, as when it is turned off in a game: the card memory left, in bytes.
+    const auto let_go = [&] {
+        for (UINT i = 0; i < kSlots; ++i) land(i);
+        const ULONGLONG until = GetTickCount64() + 5000;
+        while (vnr_release() && GetTickCount64() < until) Sleep(1);
+        VnrStatus after{};
+        after.size = sizeof after;
+        vnr_status(&after);
+        return after.vram_bytes;
+    };
+    if (const int code = play(kWarmup, frames, true)) return code;
     vnr_status(&status);
-    for (UINT i = 0; i < kSlots; ++i) land(i);
+    const UINT64 left = let_go();
+    if (play(0, 30, false)) return 4;
+    const UINT64 left_again = let_go();
+    if (left || left_again) {
+        std::fprintf(stderr, "card memory kept after vnr_release: %.0f MB, then %.0f MB\n", double(left) / 1048576.0,
+                     double(left_again) / 1048576.0);
+        return 4;
+    }
     if (const HRESULT removed = device->GetDeviceRemovedReason(); FAILED(removed)) fail("device removed", removed);
 
     void *was = nullptr, *is = nullptr;
