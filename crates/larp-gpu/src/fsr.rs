@@ -88,6 +88,7 @@ const _: () = {
     assert!(std::mem::size_of::<DispatchUpscale>() == 0x1B0);
 };
 
+const EXPOSURE: usize = 3;
 const OUTPUT: usize = 6;
 /// The inputs the dispatch cannot do without: colour, depth, motion
 /// vectors.
@@ -421,16 +422,28 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             // host resources.
             result = Some(unsafe { (api.dispatch)(&mut *context, &d.header) });
             // On FSR's output, while every input is still as the dispatch
-            // read it.
-            if result == Some(ffx::OK) {
+            // read it. Its library records legacy barriers of the output
+            // and the exposure, which go through the common state for it
+            // (`crate::barriers`, "Textures").
+            if result == Some(ffx::OK) && crate::nr::wanted() {
+                let drives = |i: usize| crate::resource::host_side(named[i]).is_some();
                 let raw = |i: usize| host[i].map_or(std::ptr::null_mut(), |r| r.as_raw());
+                let shared: Vec<(usize, u32)> = [OUTPUT, EXPOSURE]
+                    .into_iter()
+                    .filter(|&i| !named[i].is_null() && host[i].is_some() && drives(i))
+                    .map(|i| (i, if moved.iter().any(|m| m.0 == i) { needs(i) } else { title.resources[i].state }))
+                    .map(|(i, state)| (i, legacy_state(state)))
+                    .collect();
+                for &(i, state) in &shared {
+                    crate::barriers::title_transition(list, named[i] as usize, u32::MAX, state, 0);
+                }
                 crate::nr::record(
                     list,
                     &crate::nr::Inputs {
                         output: raw(OUTPUT),
                         depth: raw(1),
                         vectors: raw(2),
-                        exposure: raw(3),
+                        exposure: if drives(EXPOSURE) { raw(EXPOSURE) } else { std::ptr::null_mut() },
                         render: title.render,
                         upscale: title.upscale,
                         vectors_scale: title.vectors_scale,
@@ -442,6 +455,9 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                         vectors_at_output: ctx_flags & DISPLAY_RESOLUTION_MV != 0,
                     },
                 );
+                for &(i, state) in &shared {
+                    crate::barriers::title_transition(list, named[i] as usize, u32::MAX, 0, state);
+                }
             }
         } else {
             SKIPPED.fetch_add(1, Relaxed);

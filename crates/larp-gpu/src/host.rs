@@ -1822,7 +1822,18 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        // The system's choice, which Windows keeps by the program's path;
+        // `LARP_GPU=high`: the fastest card, whatever that says.
+        let fastest = std::env::var("LARP_GPU").is_ok_and(|v| v.trim().eq_ignore_ascii_case("high"));
+        let adapter = if fastest {
+            CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0))
+                .and_then(|factory| factory.EnumAdapterByGpuPreference::<windows::core::IUnknown>(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE))
+                .inspect_err(|e| tracing::warn!(error = %e, "LARP_GPU=high: no card found this way; the system's choice"))
+                .ok()
+        } else {
+            None
+        };
+        D3D12CreateDevice(adapter.as_ref(), D3D_FEATURE_LEVEL_12_0, &mut device)?;
         let device = device.ok_or_else(windows::core::Error::empty)?;
         // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
         if !crate::xefg::on() {

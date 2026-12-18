@@ -17,13 +17,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
+use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
 use windows::core::Interface;
 
 /// The library's file name.
 const LIBRARY: &str = "vodka_nr.dll";
 /// `VNR_ABI` (`native/nr/vodka_nr.h`).
-const ABI: u32 = 1;
+const ABI: u32 = 2;
 
 /// `VnrFrame`.
 #[repr(C)]
@@ -79,12 +80,14 @@ type Create = unsafe extern "C" fn(*mut c_void) -> u32;
 type Record = unsafe extern "C" fn(*const Frame, *mut u64) -> u32;
 type FrameDone = unsafe extern "C" fn(u64);
 type GetStatus = unsafe extern "C" fn(*mut Status);
+type Release = unsafe extern "C" fn() -> u32;
 
 /// The library's calls; it locks for itself.
 struct Api {
     record: Record,
     frame_done: FrameDone,
     status: GetStatus,
+    release: Release,
 }
 
 static API: OnceLock<Api> = OnceLock::new();
@@ -92,12 +95,22 @@ static API: OnceLock<Api> = OnceLock::new();
 static ASKED: AtomicBool = AtomicBool::new(false);
 static REUSE: AtomicU32 = AtomicU32::new(0);
 static SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+/// Turned on, or another choice made: what the library holds goes, with any
+/// refusal it or [`STOPPED`] holds on to, before the next frame.
+static RESTART: AtomicBool = AtomicBool::new(false);
+/// The library has been given frames since it last let go of everything.
+static HOLDS: AtomicBool = AtomicBool::new(false);
+
+fn choose(cell: &AtomicU32, to: u32, restart: &AtomicBool) {
+    if cell.swap(to, Relaxed) != to {
+        restart.store(true, Relaxed);
+    }
+}
 
 /// Turns it on or off (the layer's settings).
 pub fn ask(on: bool) {
     if !ASKED.swap(on, Relaxed) && on {
-        STOPPED.store(false, Relaxed);
-        RUN.lock().unwrap_or_else(|e| e.into_inner()).refused = 0;
+        RESTART.store(true, Relaxed);
     }
 }
 
@@ -106,20 +119,20 @@ pub fn asked() -> bool {
     ASKED.load(Relaxed)
 }
 
-/// Whether it is asked for and its library is loaded.
-pub(crate) fn on() -> bool {
-    asked() && API.get().is_some()
+/// Whether it takes card memory: it runs, or has not let go of it yet.
+pub(crate) fn holds() -> bool {
+    HOLDS.load(Relaxed) || (asked() && API.get().is_some())
 }
 
 /// Frames rebuilt along the motion vectors after each one the network runs
 /// on, 0 to 3: more frames a second for some card memory.
 pub fn ask_reuse(frames: u32) {
-    REUSE.store(reuse_in_range(frames), Relaxed);
+    choose(&REUSE, reuse_in_range(frames), &RESTART);
 }
 
 /// The network's size as a part of the output's, 0.5 to 1.
 pub fn ask_scale(scale: f64) {
-    SCALE.store(scale_in_range(scale).to_bits(), Relaxed);
+    choose(&SCALE, scale_in_range(scale).to_bits(), &RESTART);
 }
 
 fn reuse_in_range(frames: u32) -> u32 {
@@ -160,7 +173,7 @@ fn check_folder(folder: &Path) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "no model (CC_SMALL_FP8.bin) in {}: make it from your own nvngx_dlssnr.dll with dlssnr_extract_model.exe",
+        "no model: run dlssnr_extract_model.exe on your own nvngx_dlssnr.dll (no CC_SMALL_FP8.bin in {})",
         data.display()
     ))
 }
@@ -175,19 +188,23 @@ fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
 }
 
 /// Loads the library once the host device is made. Ok: the line to print;
-/// Err: why it is not used. Calling again returns the first answer.
+/// Err: why it is not used. Calling again returns the first answer, but for
+/// a missing file: that is looked for again, so a model made while the
+/// title runs is found.
 pub fn prepare() -> Result<String, String> {
     static ANSWER: OnceLock<Result<String, String>> = OnceLock::new();
-    // (asked before the host device is made: not answered for good)
-    if ANSWER.get().is_none() && crate::host::host().is_none() {
-        return Err("no host D3D12 device yet".to_owned());
+    static CARD: OnceLock<Result<(), String>> = OnceLock::new();
+    if let Some(answer) = ANSWER.get() {
+        return answer.clone();
     }
-    ANSWER.get_or_init(load).clone()
+    let device = &crate::host::host().ok_or("no host D3D12 device yet")?.device;
+    CARD.get_or_init(|| check_card(device)).clone()?;
+    let folder = folder()?;
+    check_folder(&folder)?;
+    ANSWER.get_or_init(|| load(device, &folder)).clone()
 }
 
-fn load() -> Result<String, String> {
-    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
-    let device = &crate::host::host().ok_or("no host D3D12 device")?.device;
+fn check_card(device: &ID3D12Device) -> Result<(), String> {
     // SAFETY: plain DXGI calls on the live host device's adapter.
     let card = unsafe {
         CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
@@ -195,9 +212,11 @@ fn load() -> Result<String, String> {
             .and_then(|adapter| adapter.GetDesc1())
     }
     .map_err(|e| format!("the card could not be asked what it is: {e}"))?;
-    supported(card.VendorId, card.DeviceId)?;
-    let folder = folder()?;
-    check_folder(&folder)?;
+    supported(card.VendorId, card.DeviceId)
+}
+
+fn load(device: &ID3D12Device, folder: &Path) -> Result<String, String> {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     let path = folder.join(LIBRARY);
     let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain(Some(0)).collect();
     // SAFETY: a terminated path.
@@ -215,6 +234,7 @@ fn load() -> Result<String, String> {
                 record: std::mem::transmute::<usize, Record>(export(module, c"vnr_record")?),
                 frame_done: std::mem::transmute::<usize, FrameDone>(export(module, c"vnr_frame_done")?),
                 status: std::mem::transmute::<usize, GetStatus>(export(module, c"vnr_status")?),
+                release: std::mem::transmute::<usize, Release>(export(module, c"vnr_release")?),
             },
         )
     };
@@ -244,12 +264,28 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
+/// Why a frame did not run, without what the library says around it (its
+/// routes, and what it did with the frame).
+fn cause(why: &str) -> &str {
+    let mut cause = why;
+    for prefix in [
+        "not run (the Vulkan bridge, latched): ",
+        "not run (the Vulkan bridge): ",
+        "not run yet: ",
+        "the RenoDX route: ",
+        "the network: ",
+    ] {
+        cause = cause.strip_prefix(prefix).unwrap_or(cause);
+    }
+    cause.split(" (frames pass through").next().unwrap_or(cause)
+}
+
 fn line(status: &Status) -> String {
     let (network, why) = (text(&status.network), text(&status.why));
     if status.building != 0 {
         "building the network".to_owned()
     } else if !why.is_empty() {
-        format!("not running: {why}")
+        format!("not running: {}", cause(&why))
     } else if network.is_empty() {
         "waiting for the first frame".to_owned()
     } else {
@@ -269,8 +305,8 @@ pub fn status() -> String {
     }
 }
 
-/// `vnr_record`'s results: it ran; it is not ready yet, with nothing recorded;
-/// it cannot run.
+/// `vnr_record`'s results: it ran; it is not ready yet; it cannot run. The
+/// last two leave the picture as it was.
 const RAN: u32 = 0;
 #[cfg(test)]
 const WAITING: u32 = 1;
@@ -286,7 +322,9 @@ const AUTO_EXPOSURE: u32 = 8;
 const GIVE_UP_AFTER: u32 = 300;
 
 /// One upscaler dispatch's host resources, all on its list already: the
-/// output in the unordered access state, the rest readable by compute.
+/// output and the exposure in the common state, the one both the title's
+/// enhanced barriers and the library's legacy ones may name; the rest
+/// readable by compute.
 pub(crate) struct Inputs {
     pub output: *mut c_void,
     pub depth: *mut c_void,
@@ -345,6 +383,8 @@ fn frame_of(list: *mut c_void, i: &Inputs, stale: bool, reuse: u32, scale: f32) 
 struct Run {
     ran_last: bool,
     refused: u32,
+    /// The library could not be loaded since it was last asked for.
+    missing: bool,
 }
 
 impl Run {
@@ -360,7 +400,7 @@ impl Run {
     }
 }
 
-static RUN: Mutex<Run> = Mutex::new(Run { ran_last: false, refused: 0 });
+static RUN: Mutex<Run> = Mutex::new(Run { ran_last: false, refused: 0, missing: false });
 /// Given up on, until it is turned off and on again.
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
@@ -377,20 +417,38 @@ impl Drop for Done {
     }
 }
 
+/// Whether this frame is to be given to [`record`]; asked once a frame, on
+/// or off. Off, it has the library let go of its card memory.
+pub(crate) fn wanted() -> bool {
+    let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let restart = RESTART.swap(false, Relaxed);
+    if restart {
+        STOPPED.store(false, Relaxed);
+        *run = Run::default();
+    }
+    let on = asked() && !STOPPED.load(Relaxed);
+    if !on {
+        run.ran_last = false;
+    }
+    if let Some(api) = API.get() {
+        // SAFETY: takes nothing; it keeps what lists still running use.
+        if (restart || !on) && HOLDS.load(Relaxed) && unsafe { (api.release)() } == 0 {
+            HOLDS.store(false, Relaxed);
+        }
+    } else if on && !run.missing {
+        run.missing = prepare().is_err();
+    }
+    on && API.get().is_some()
+}
+
 /// Runs the network on an upscaled frame, in place, where the list stands.
 /// The caller sets the list's state again after it
-/// ([`crate::draw::State::after_foreign`]). Nothing while it is off, and a
-/// frame it cannot run on stays as it is.
+/// ([`crate::draw::State::after_foreign`]). A frame it cannot run on stays
+/// as it is.
 pub(crate) fn record(list: &crate::host::HostList, inputs: &Inputs) {
     let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
-    if !asked() || STOPPED.load(Relaxed) {
-        run.ran_last = false;
-        return;
-    }
-    if API.get().is_none() && prepare().is_err() {
-        return;
-    }
     let Some(api) = API.get() else { return };
+    HOLDS.store(true, Relaxed);
     crate::cardzones::own(list, "layer: neural rendering");
     let scale = f32::from_bits(SCALE.load(Relaxed));
     let frame = frame_of(list.list.as_raw(), inputs, run.stale(), REUSE.load(Relaxed), scale);
@@ -402,7 +460,7 @@ pub(crate) fn record(list: &crate::host::HostList, inputs: &Inputs) {
     }
     if run.ended(result) {
         STOPPED.store(true, Relaxed);
-        tracing::warn!(why = text(&read_status(api).why), "neural rendering: refused {GIVE_UP_AFTER} frames in a row; off until it is turned on again");
+        tracing::warn!(why = text(&read_status(api).why), "neural rendering: refused {GIVE_UP_AFTER} frames in a row; off until it is turned on again or set otherwise");
     } else if result == FAILED && run.refused == 1 {
         tracing::warn!(why = text(&read_status(api).why), "neural rendering: a frame was left as FSR made it");
     }
@@ -435,7 +493,10 @@ mod tests {
         let older_model = check_folder(&dir);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(no_library.contains("vodka_nr.dll"), "{no_library}");
-        assert!(no_model.contains("CC_SMALL_FP8.bin") && no_model.contains("dlssnr_extract_model"), "{no_model}");
+        // the menu's status row is 76 columns: what to do comes before where
+        let shown: String = no_model.chars().take(76).collect();
+        assert!(shown.contains("no model") && shown.contains("dlssnr_extract_model.exe"), "{shown}");
+        assert!(no_model.contains("CC_SMALL_FP8.bin"), "{no_model}");
         assert_eq!(older_model, Ok(()));
     }
 
@@ -455,6 +516,27 @@ mod tests {
         assert!(supported(0x1002, 0x7550).is_ok(), "RX 9070 XT");
         assert!(supported(0x1002, 0x73BF).unwrap_err().contains("RX 7000"), "RX 6900 XT");
         assert!(supported(0x10DE, 0x2684).unwrap_err().contains("AMD"), "RTX 4090");
+    }
+
+    #[test]
+    fn the_cause_comes_without_the_librarys_own_words() {
+        for (why, cause_is) in [
+            ("not run (the Vulkan bridge, latched): the RenoDX route: the network: no memory", "no memory"),
+            ("not run (the Vulkan bridge): canary failed: no network for this GPU", "canary failed: no network for this GPU"),
+            ("not run yet: canary running (frames pass through with no NR; the bridge is not used)", "canary running"),
+            ("out of memory", "out of memory"),
+        ] {
+            assert_eq!(cause(why), cause_is);
+        }
+    }
+
+    #[test]
+    fn only_a_changed_choice_starts_it_afresh() {
+        let (cell, restart) = (AtomicU32::new(0), AtomicBool::new(false));
+        choose(&cell, 0, &restart);
+        assert!(!restart.load(Relaxed));
+        choose(&cell, 2, &restart);
+        assert!(restart.load(Relaxed) && cell.load(Relaxed) == 2);
     }
 
     #[test]
