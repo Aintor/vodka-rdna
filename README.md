@@ -274,6 +274,8 @@ To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before l
 
 Keep the shader cache when updating. The first launch can take longer while VODKA refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.
 
+Launcher updates keep compatible shader and pipeline entries and merge newly shipped pipeline lists. To restore clear-on-update behavior, set `LARP_CLEAR_SHADER_CACHE_ON_UPDATE=1` in the launcher's environment before updating; only the cache's `shaders/` and `pipelines/` directories are cleared.
+
 The log reports frame intervals of 65 ms or more after startup. Search for `hitch: frame interval` and `DLSS frame generation: paused`. Times are in milliseconds. The preparation, wait and presentation counters can overlap, so adding them can overstate the delay.
 
 Optional environment variables for troubleshooting are listed below. Restart the game after changing one.
