@@ -296,6 +296,12 @@ fn build() -> &'static [u8; 32] {
         hash.update(&larp_shader::emit::host_max_wave().to_le_bytes());
         hash.update(&larp_shader::emit::host_float_bits().to_le_bytes());
         hash_amd_settings(&mut hash);
+        // Effective values of AMD-default lowering switches (`LARP_UNIFORM_FIRST_LANE`,
+        // `LARP_LOOP_EXIT`), which depend on `host_is_amd()` even when unset in env.
+        hash.update(&[
+            u8::from(larp_shader::emit::uniform_first_lane_enabled()),
+            u8::from(larp_shader::emit::loop_exit_enabled()),
+        ]);
         // And whether the host is NVIDIA's, whose graphics stages read user
         // data at rows the driver cannot know (`larp_shader::emit::USER_ZERO`).
         hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
