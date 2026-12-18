@@ -1,7 +1,7 @@
-// nr_bench.exe <width> <height> <frames> <reused frames> [scale]: vodka_nr.dll outside the game, on the card with the
-// most memory. One line of JSON, and exit code 0 when the network ran and changed the picture; 2: it never ran;
-// 3: the picture came back as it was; 4: it kept card memory after vnr_release, or did not run again after it;
-// 1: anything else.
+// nr_bench.exe <width> <height> <frames> <reused frames> [scale] [rgb9e5]: vodka_nr.dll outside the game, on the card
+// with the most memory; the picture is RGBA16F, or R9G9B9E5 as the game's is on a card that can write it. One line of
+// JSON, and exit code 0 when the network ran and changed the picture; 2: it never ran; 3: the picture came back as it
+// was; 4: it kept card memory after vnr_release, or did not run again after it; 1: anything else.
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
@@ -33,6 +33,15 @@ uint16_t half(float v) {   // v in 0..65504, not subnormal
     int e;
     const float m = std::frexp(v, &e);   // m in [0.5, 1)
     return uint16_t(((e + 14) << 10) + int((m * 2.0f - 1.0f) * 1024.0f));
+}
+
+uint32_t rgb9e5(const float (&c)[3]) {   // as the card packs it: the largest of the three sets the exponent
+    int e;
+    std::frexp(std::max({c[0], c[1], c[2], 1.0f / 65536.0f}), &e);
+    if (std::lround(std::ldexp(std::max({c[0], c[1], c[2]}), 9 - e)) == 512) ++e;
+    uint32_t packed = uint32_t(e + 15) << 27;
+    for (int i = 0; i < 3; ++i) packed |= uint32_t(std::lround(std::ldexp(c[i], 9 - e))) << (9 * i);
+    return packed;
 }
 
 ID3D12Resource* buffer(ID3D12Device* d, D3D12_HEAP_TYPE type, UINT64 size, D3D12_RESOURCE_STATES state) {
@@ -124,12 +133,13 @@ struct Slot {
 
 int main(int argc, char** argv) {
     if (argc < 5) {
-        std::fprintf(stderr, "usage: nr_bench <width> <height> <frames> <reused frames> [scale]\n");
+        std::fprintf(stderr, "usage: nr_bench <width> <height> <frames> <reused frames> [scale] [rgb9e5]\n");
         return 1;
     }
     const UINT w = std::atoi(argv[1]), h = std::atoi(argv[2]), reuse = std::atoi(argv[4]);
     const int frames = std::atoi(argv[3]);
     const float scale = argc > 5 ? float(std::atof(argv[5])) : 1.0f;
+    const bool shared_exponent = argc > 6 && !std::strcmp(argv[6], "rgb9e5");
     if (!w || !h || frames < 1) return 1;
 
     IDXGIFactory4* factory = nullptr;
@@ -163,12 +173,18 @@ int main(int argc, char** argv) {
     };
 
     // Linear HDR light: gradients with edges and fine texture, so the network has something to work on.
-    const Texture colour = texture(device, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, w, h, [&](uint8_t* p, UINT x, UINT y) {
+    const DXGI_FORMAT format = shared_exponent ? DXGI_FORMAT_R9G9B9E5_SHAREDEXP : DXGI_FORMAT_R16G16B16A16_FLOAT;
+    const Texture colour = texture(device, format, shared_exponent ? 4 : 8, w, h, [&](uint8_t* p, UINT x, UINT y) {
         const float u = float(x) / float(w), v = float(y) / float(h);
         const float edge = ((x / 48 + y / 48) & 1) ? 1.0f : 0.35f;
         const float grain = float((x * 7919u + y * 104729u) % 97u) / 97.0f * 0.08f;
-        const uint16_t c[4] = {half((0.05f + u) * edge + grain), half((0.05f + v) * edge + grain),
-                               half((0.05f + 1.0f - u) * edge * 0.7f + grain), half(1.0f)};
+        const float light[3] = {(0.05f + u) * edge + grain, (0.05f + v) * edge + grain, (0.05f + 1.0f - u) * edge * 0.7f + grain};
+        if (shared_exponent) {
+            const uint32_t c = rgb9e5(light);
+            std::memcpy(p, &c, sizeof c);
+            return;
+        }
+        const uint16_t c[4] = {half(light[0]), half(light[1]), half(light[2]), half(1.0f)};
         std::memcpy(p, c, sizeof c);
     });
     const Texture motion = texture(device, DXGI_FORMAT_R16G16_FLOAT, 4, w, h, [](uint8_t* p, UINT, UINT) { std::memset(p, 0, 4); });
@@ -325,10 +341,10 @@ int main(int argc, char** argv) {
     for (const double v : ms) sum += v;
     char name[128] = {};
     WideCharToMultiByte(CP_UTF8, 0, chosen.Description, -1, name, sizeof name - 1, nullptr, nullptr);
-    std::printf("{\"gpu\":\"%s\",\"network\":\"%s\",\"w\":%u,\"h\":%u,\"reuse\":%u,\"scale\":%.2f,\"median_ms\":%.3f,"
-                "\"p99_ms\":%.3f,\"mean_ms\":%.3f,\"vram_mb\":%.0f,\"changed\":%s}\n",
-                name, status.network, w, h, reuse, double(scale), sorted[sorted.size() / 2], sorted[sorted.size() * 99 / 100],
-                sum / double(ms.size()), double(status.vram_bytes) / 1048576.0, changed ? "true" : "false");
+    std::printf("{\"gpu\":\"%s\",\"network\":\"%s\",\"w\":%u,\"h\":%u,\"reuse\":%u,\"scale\":%.2f,\"format\":%d,"
+                "\"median_ms\":%.3f,\"p99_ms\":%.3f,\"mean_ms\":%.3f,\"vram_mb\":%.0f,\"changed\":%s}\n",
+                name, status.network, w, h, reuse, double(scale), int(format), sorted[sorted.size() / 2],
+                sorted[sorted.size() * 99 / 100], sum / double(ms.size()), double(status.vram_bytes) / 1048576.0, changed ? "true" : "false");
     std::fflush(stdout);
     quit(changed ? 0 : 3);
 }

@@ -30,12 +30,12 @@ objects=artifacts/windows/asi
 cxx=x86_64-w64-mingw32-g++
 flags=(-std=c++17 -O2 -DNDEBUG -DVNR_BUILD -DNR_INT4=1 -Itoolchain/Vulkan-Headers/include -Iwindows/src -Iwindows/src/core
        -Iwindows/src/pe -I"$objects" -I"$here")
-for unit in vodka_nr direct_state stubs backend_release; do
+for unit in vodka_nr picture_copy direct_state stubs backend_release; do
     "$cxx" "${flags[@]}" -c "$here/$unit.cpp" -o "$out/$unit.o"
 done
 
 # DLSSNR-AMD's plugin without its entry, menu, capture and hooks (its backend is in backend_release.o)
-objs=("$out/vodka_nr.o" "$out/direct_state.o" "$out/stubs.o" "$out/backend_release.o")
+objs=("$out/vodka_nr.o" "$out/picture_copy.o" "$out/direct_state.o" "$out/stubs.o" "$out/backend_release.o")
 for name in d3d12_passthrough d3d12_passthrough_net renodx_d3d12 frame_reuse_d3d12 nr_wilsjo2 \
             model session bridge d3d12split config interop vram_ledger log crash vkdevice nr_runtime nr_native_plan \
             nr_renodx nr_frame_reuse renodx_route screenshot mh_hook mh_buffer mh_trampoline mh_hde; do

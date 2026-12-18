@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <d3d12.h>
 
+#include "picture_copy.h"
 #include "vodka_nr.h"
 
 #include "nr_d3d12_passthrough.hpp"
@@ -43,6 +44,13 @@ void copy_text(char* out, size_t size, const std::string& text) {
     out[n] = 0;
 }
 
+// Every token up to this one is done with.
+uint64_t done_up_to() {
+    uint64_t done = g_next_token - 1;
+    for (const auto& [token, ticket] : g_tickets) done = std::min(done, token - 1);
+    return done;
+}
+
 struct Recording {
     Recording() { g_current = std::make_shared<nr::gpu::Recording>(); }
     ~Recording() { g_current.reset(); }
@@ -56,11 +64,15 @@ uint32_t record(const VnrFrame& in) {
     settings.frame_reuse_mode = 2;   // unidirectional, unsplit: all of it in this list, and no frame shown late
     settings.frame_reuse_frames = std::clamp(in.reuse_frames, 1u, 3u);
 
+    ID3D12Resource* picture = in.output;
+    if (settings.frame_reuse && nr::vodka::needs_copy(in.output))
+        picture = nr::vodka::copy_in(g_device, in.list, in.output, g_next_token, done_up_to());
+
     int waiting = 0;
     nr::dlssnr::D3d12BackendFrame f{};
     f.device = g_device;
     f.cmd = in.list;
-    f.color = f.output = in.output;
+    f.color = f.output = picture;
     f.color_state = f.output_state = int(D3D12_RESOURCE_STATE_COMMON);
     f.width = in.width;
     f.height = in.height;
@@ -93,7 +105,11 @@ uint32_t record(const VnrFrame& in) {
     f.create_flags_known = 1;
     f.waiting = &waiting;
     // (taken, but the picture is as it was: a part could not be made, or frame reuse cannot run)
-    if (direct::evaluate_backend(f)) return direct::backend_produced() ? VNR_RAN : VNR_FAILED;
+    if (direct::evaluate_backend(f)) {
+        if (!direct::backend_produced()) return VNR_FAILED;
+        if (picture != in.output) nr::vodka::copy_out(in.list, in.output);
+        return VNR_RAN;
+    }
     return waiting ? VNR_WAITING : VNR_FAILED;
 }
 
@@ -170,13 +186,16 @@ void vnr_frame_done(uint64_t token) {
     it->second->submitted([] { return true; });
     it->second->seal();
     g_tickets.erase(it);
+    nr::vodka::sweep_copies(done_up_to());
 }
 
 uint32_t vnr_release(void) {
     std::lock_guard<std::recursive_mutex> guard(g_lock);
     g_why.clear();
     try {
-        return direct::vodka_release() ? 0 : 1;
+        nr::vodka::drop_copy();
+        const bool copies = nr::vodka::sweep_copies(done_up_to());
+        return direct::vodka_release() && copies ? 0 : 1;
     } catch (const std::exception& e) {
         g_why = e.what();
         return 0;
@@ -194,6 +213,7 @@ void vnr_status(VnrStatus* out) {
     uint64_t held[nr::vram::kOwners][nr::vram::kKinds] = {};
     nr::vram::totals(held);
     for (const auto& owner : held) for (const uint64_t bytes : owner) out->vram_bytes += bytes;
+    out->vram_bytes += nr::vodka::copy_bytes();
     copy_text(out->network, sizeof out->network, direct::status().network);
     copy_text(out->why, sizeof out->why, g_why);
 }
