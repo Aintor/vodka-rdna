@@ -922,6 +922,20 @@ impl State {
         if !pad.pressed() && (!keys.is_empty() || typed.pressed()) {
             note_input(LastInput::KeyboardMouse);
         }
+        // A key newly down on the map or a menu: the keyboard navigates, the
+        // map cursor no longer follows a mouse that moved before.
+        let held_before = match self.slots[KEYBOARD].history.back().map(|r| &r.value) {
+            Some(Value::Keys(was)) => was.as_slice(),
+            _ => &[],
+        };
+        let pressed: Vec<u8> = keys
+            .iter()
+            .map(|k| k.virtual_key)
+            .filter(|&vk| !held_before.iter().any(|k| k.virtual_key == vk))
+            .collect();
+        if !pressed.is_empty() {
+            menumouse::on_key_press(crate::mouselook::ui_mode(), &pressed);
+        }
         let joined = with_keys(pad, &typed);
         if larp_tracy::ON {
             mark_input(&joined);
