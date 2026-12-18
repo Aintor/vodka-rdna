@@ -29,9 +29,6 @@ namespace direct = nr::pe::d3d12_passthrough;
 namespace nr::pe::d3d12_passthrough {
 bool vodka_release();   // backend_release.cpp
 }
-namespace nr::asi {
-void wilsjo2_abandon_at_exit();   // nr_asi_wilsjo2.hpp
-}
 
 namespace {
 
@@ -227,7 +224,6 @@ void vnr_status(VnrStatus* out) {
 BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID process_ends) {
     if (reason == DLL_PROCESS_DETACH && process_ends) {
         nr::dlssnr::abandon_at_exit();
-        nr::asi::wilsjo2_abandon_at_exit();
         nr::pe::bridge::Device::abandon_at_exit();
         direct::abandon_at_exit();
     }
