@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Neural Rendering (DLSS 5) on AMD, experimental, off by default**: the network runs on FSR's output on RX 7000 and RX 9000 cards, through `vodka_nr.dll` (`vodka-nr-win64.zip`, built from DLSSNR-AMD). No model is shipped: each player makes it from an `nvngx_dlssnr.dll` of their own. Settings `neural_rendering`, `neural_rendering_scale` and `neural_reuse`. Measured outside the game only so far.
+- **`LARP_GPU=high`**: uses the card with the most memory instead of the one Windows picks for the program.
+
 ## 1.4.2-pre.3 — no colour blotches after menus, saves off the game thread, newest AMD driver shown, opt-in FSR frame pacing
 
 Everything merged into main after 1.4.2-pre.2.
