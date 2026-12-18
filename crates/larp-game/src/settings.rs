@@ -49,7 +49,7 @@ pub enum Target {
     Sharpener,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
-    /// Neural rendering on FSR's output (`larp_gpu::nr`): 0 off, 1 on.
+    /// Neural rendering on FSR's or XeSS's output (`larp_gpu::nr`): 0 off, 1 on.
     NeuralRendering,
     /// Its network's size as a part of the output's: 0.5 to 1.
     NeuralRenderingScale,
@@ -513,7 +513,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "neural_rendering",
         page: Page::Picture,
         label: "Neural Rendering (DLSS 5)",
-        about: "Experimental. Runs the DLSS 5 neural rendering network on FSR's output. RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll.",
+        about: "Experimental. Runs the DLSS 5 neural network after FSR or XeSS. RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll.",
         target: Target::NeuralRendering,
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,

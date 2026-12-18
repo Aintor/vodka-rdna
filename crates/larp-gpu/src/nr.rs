@@ -1,6 +1,7 @@
 //! Neural rendering on AMD cards: the DLSS 5 network run by `vodka_nr.dll`
-//! (`native/nr`, over mochizuki0323's DLSSNR-AMD) on FSR's output
-//! (`crate::fsr`). Experimental and off by default ([`ask`]).
+//! (`native/nr`, over mochizuki0323's DLSSNR-AMD) on the output of FSR
+//! (`crate::fsr`) or XeSS (`crate::xess`). Experimental and off by default
+//! ([`ask`]).
 //!
 //! The library is loaded and called by function pointer, and only once it
 //! is asked for: a run that never turns it on never touches it. It is found
@@ -10,7 +11,7 @@
 //! `dlssnr_extract_model.exe` in the same folder.
 //!
 //! It runs on the RX 7000 and RX 9000 cards. Whatever it cannot do leaves
-//! the frame as FSR made it.
+//! the frame as the upscaler made it.
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
 use windows::core::Interface;
+
+use crate::object::This;
 
 /// The library's file name.
 const LIBRARY: &str = "vodka_nr.dll";
@@ -343,6 +346,49 @@ pub(crate) struct Inputs {
     pub vectors_at_output: bool,
 }
 
+/// A resource as the title names it, and the legacy state it is in.
+#[derive(Clone, Copy)]
+pub(crate) struct Named {
+    pub resource: This,
+    pub state: u32,
+}
+
+/// What goes through the common state for the network, with the state it
+/// comes from: the title's output and exposure, where there is a host copy
+/// and the layer's barriers drive it.
+fn crossing(inputs: &Inputs, output: Named, exposure: Named, driven: impl Fn(This) -> bool) -> Vec<(usize, u32)> {
+    [(output, inputs.output), (exposure, inputs.exposure)]
+        .into_iter()
+        .filter(|(named, host)| !named.resource.is_null() && !host.is_null() && driven(named.resource))
+        .map(|(named, _)| (named.resource as usize, named.state))
+        .collect()
+}
+
+/// After an upscaler's dispatch, while every input is still as it read it:
+/// runs the network on the output, when it is asked for. The library records
+/// legacy barriers of the output and the exposure, which go through the
+/// common state for it (`crate::barriers`, "Textures"). True when anything
+/// was recorded: the caller sets the list's state again
+/// ([`crate::draw::State::after_foreign`]).
+pub(crate) fn after_upscaler(list: &crate::host::HostList, output: Named, exposure: Named, mut inputs: Inputs) -> bool {
+    if !wanted() {
+        return false;
+    }
+    let driven = |resource: This| crate::resource::host_side(resource).is_some();
+    if exposure.resource.is_null() || !driven(exposure.resource) {
+        inputs.exposure = std::ptr::null_mut();
+    }
+    let crossing = crossing(&inputs, output, exposure, driven);
+    for &(resource, state) in &crossing {
+        crate::barriers::title_transition(list, resource, u32::MAX, state, 0);
+    }
+    record(list, &inputs);
+    for &(resource, state) in &crossing {
+        crate::barriers::title_transition(list, resource, u32::MAX, 0, state);
+    }
+    true
+}
+
 /// `stale`: the network did not run on the frame before, so what it kept of
 /// the past is not this frame's.
 fn frame_of(list: *mut c_void, i: &Inputs, stale: bool, reuse: u32, scale: f32) -> Frame {
@@ -419,7 +465,7 @@ impl Drop for Done {
 
 /// Whether this frame is to be given to [`record`]; asked once a frame, on
 /// or off. Off, it has the library let go of its card memory.
-pub(crate) fn wanted() -> bool {
+fn wanted() -> bool {
     let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
     let restart = RESTART.swap(false, Relaxed);
     if restart {
@@ -442,10 +488,8 @@ pub(crate) fn wanted() -> bool {
 }
 
 /// Runs the network on an upscaled frame, in place, where the list stands.
-/// The caller sets the list's state again after it
-/// ([`crate::draw::State::after_foreign`]). A frame it cannot run on stays
-/// as it is.
-pub(crate) fn record(list: &crate::host::HostList, inputs: &Inputs) {
+/// A frame it cannot run on stays as it is.
+fn record(list: &crate::host::HostList, inputs: &Inputs) {
     let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
     let Some(api) = API.get() else { return };
     HOLDS.store(true, Relaxed);
@@ -462,7 +506,7 @@ pub(crate) fn record(list: &crate::host::HostList, inputs: &Inputs) {
         STOPPED.store(true, Relaxed);
         tracing::warn!(why = text(&read_status(api).why), "neural rendering: refused {GIVE_UP_AFTER} frames in a row; off until it is turned on again or set otherwise");
     } else if result == FAILED && run.refused == 1 {
-        tracing::warn!(why = text(&read_status(api).why), "neural rendering: a frame was left as FSR made it");
+        tracing::warn!(why = text(&read_status(api).why), "neural rendering: a frame was left as the upscaler made it");
     }
 }
 
@@ -574,6 +618,18 @@ mod tests {
 
     fn frame(i: &Inputs) -> Frame {
         frame_of(std::ptr::null_mut(), i, false, 0, 1.0)
+    }
+
+    #[test]
+    fn only_what_the_layer_drives_crosses_to_the_common_state() {
+        let named = |n: usize, state| Named { resource: n as This, state };
+        let (output, exposure) = (named(1, 0x8), named(2, 0x40));
+        let i = inputs();
+        assert_eq!(crossing(&i, output, exposure, |_| true), vec![(1, 0x8), (2, 0x40)]);
+        assert_eq!(crossing(&i, output, exposure, |r| r as usize == 1), vec![(1, 0x8)]);
+        assert_eq!(crossing(&i, output, named(0, 0), |_| true), vec![(1, 0x8)], "the title gives no exposure");
+        let i = Inputs { exposure: std::ptr::null_mut(), ..i };
+        assert_eq!(crossing(&i, output, exposure, |_| true), vec![(1, 0x8)], "no host copy of it");
     }
 
     #[test]

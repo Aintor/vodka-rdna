@@ -63,7 +63,7 @@ $env:LARP_FG_PACING = 'adaptive'
 
 ### AMD 上的神经渲染（DLSS 5，实验性）
 
-在 FSR 的输出画面上运行 NVIDIA 的 DLSS 5 神经渲染网络，支持 **RX 7000 和 RX 9000** 系列，默认关闭。网络的 D3D12 移植来自 mochizuki0323 的 [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD)，本分支在其外面加了一层 `vodka_nr.dll`（`native/nr`）。
+在 FSR 或 XeSS 的输出画面上运行 NVIDIA 的 DLSS 5 神经渲染网络，支持 **RX 7000 和 RX 9000** 系列，默认关闭。网络的 D3D12 移植来自 mochizuki0323 的 [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD)，本分支在其外面加了一层 `vodka_nr.dll`（`native/nr`）。
 
 **发布包不含模型。** 权重属于 NVIDIA，需要用你自己的 `nvngx_dlssnr.dll`（310.9.16 或 310.8.0）提取。
 
@@ -73,7 +73,7 @@ $env:LARP_FG_PACING = 'adaptive'
    ```powershell
    .\nr\dlssnr_extract_model.exe 'D:\path\to\nvngx_dlssnr.dll' .\nr\dlssnr-amd
    ```
-3. 在启动器或 F10 菜单里把**超分辨率**设为 FSR，再打开**神经渲染 (DLSS 5)**。菜单的状态行会显示耗时，或者说明缺什么。
+3. 在启动器或 F10 菜单里把**超分辨率**设为 FSR 或 XeSS，再打开**神经渲染 (DLSS 5)**。菜单的状态行会显示耗时，或者说明缺什么。
 
 | 设置项（`settings.ini`） | 环境变量 | 可选值 |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ $env:LARP_FG_PACING = 'adaptive'
 | `neural_rendering_scale` | `LARP_NEURAL_RENDERING_SCALE` | `100%`、`75%`、`50%`：网络的运行分辨率 |
 | `neural_reuse` | `LARP_NEURAL_REUSE` | `off`、`1`、`2`、`3`：网络每运行一帧后重建的帧数 |
 
-`LARP_NR_PATH` 可指定 `nr` 以外的文件夹。关闭后显存会归还。网络无法处理的帧保持 FSR 的原画面。
+`LARP_NR_PATH` 可指定 `nr` 以外的文件夹。关闭后显存会归还。网络无法处理的帧保持超分后的原画面。
 
 **性能开销**：在游戏之外测得的每帧 GPU 时间（RX 7900 XTX，1920×1080，`nr_bench.exe`，2026-12-18；测法以及 1440p、4K 数据见 [native/nr/BENCH.md](native/nr/BENCH.md)）：
 
@@ -95,7 +95,18 @@ $env:LARP_FG_PACING = 'adaptive'
 
 建议先用 **75%**。帧复用也能用显存换帧数，但帧时间不均匀（约 10 ms 与 1 ms 交替），快速运动时画质也会下降。
 
-**尚未测试：** 游戏内的实际画面和帧数，以及 RX 7900 XTX 以外的显卡。
+**游戏内帧数**：RX 7900 XTX，1920×1080 原生分辨率，FSR，通过远程桌面，每组只跑了一次，仅供初步参考（2026-12-18）：
+
+| 网络 | 平均帧数 |
+| --- | ---: |
+| 关闭 | 52 |
+| 100% | 35 |
+| 100%，复用 1 帧 | 41 |
+| 100%，复用 3 帧 | 46 |
+
+**已知问题：** 目前唯一对比过的一次（夜景，100%，复用 1 帧），画面比关闭网络时明显偏蓝；75% 不复用时没有这个现象。原因还没找到，请先不要开启帧复用。
+
+**尚未测试：** XeSS 与网络同时使用、帧生成与网络同时使用、其他场景，以及 RX 7900 XTX 以外的显卡。
 
 ## 社区
 

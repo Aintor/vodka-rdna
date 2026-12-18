@@ -176,7 +176,7 @@ The queue is selected when the swap chain is created. It also owns back-buffer c
 
 ### Neural Rendering (DLSS 5) on AMD (experimental)
 
-Runs NVIDIA's DLSS 5 neural rendering network on FSR's output, on **RX 7000 and RX 9000** cards. Off by default. The network's D3D12 port is [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) by mochizuki0323; this fork adds `vodka_nr.dll` around it (`native/nr`).
+Runs NVIDIA's DLSS 5 neural rendering network on the output of FSR or XeSS, on **RX 7000 and RX 9000** cards. Off by default. The network's D3D12 port is [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) by mochizuki0323; this fork adds `vodka_nr.dll` around it (`native/nr`).
 
 **No model is shipped.** The weights are NVIDIA's: you make them from an `nvngx_dlssnr.dll` of your own, version 310.9.16 or 310.8.0.
 
@@ -186,7 +186,7 @@ Runs NVIDIA's DLSS 5 neural rendering network on FSR's output, on **RX 7000 and 
    ```powershell
    .\nr\dlssnr_extract_model.exe 'D:\path\to\nvngx_dlssnr.dll' .\nr\dlssnr-amd
    ```
-3. Set **Upscaler** to FSR and turn on **Neural Rendering (DLSS 5)**, in the launcher or the F10 menu. The menu's status line says what it costs, or what is missing.
+3. Set **Upscaler** to FSR or XeSS and turn on **Neural Rendering (DLSS 5)**, in the launcher or the F10 menu. The menu's status line says what it costs, or what is missing.
 
 | Setting (`settings.ini`) | Variable | Values |
 | --- | --- | --- |
@@ -194,7 +194,7 @@ Runs NVIDIA's DLSS 5 neural rendering network on FSR's output, on **RX 7000 and 
 | `neural_rendering_scale` | `LARP_NEURAL_RENDERING_SCALE` | `100%`, `75%`, `50%`: the network's resolution |
 | `neural_reuse` | `LARP_NEURAL_REUSE` | `off`, `1`, `2`, `3`: frames rebuilt after each one the network runs on |
 
-`LARP_NR_PATH` names another folder than `nr`. Turning it off gives its card memory back. What the network cannot run on stays as FSR made it.
+`LARP_NR_PATH` names another folder than `nr`. Turning it off gives its card memory back. What the network cannot run on stays as the upscaler made it.
 
 **What it costs**, as GPU time a frame outside the game (RX 7900 XTX, 1920×1080, `nr_bench.exe`, 2026-12-18; the method and 1440p/4K are in [native/nr/BENCH.md](native/nr/BENCH.md)):
 
@@ -208,7 +208,18 @@ Runs NVIDIA's DLSS 5 neural rendering network on FSR's output, on **RX 7000 and 
 
 Start with **75%**. Frame reuse trades card memory for frames per second too, but its frames are uneven (about 10 ms, then 1 ms) and fast motion looks worse.
 
-**Not tested yet:** the picture and the frame rate in the game itself, and any card but the RX 7900 XTX.
+**In the game**, at 1920×1080 native with FSR on an RX 7900 XTX, one run each over remote desktop, so a first impression and no more (2026-12-18):
+
+| Network | Average FPS |
+| --- | ---: |
+| Off | 52 |
+| 100% | 35 |
+| 100%, 1 reused frame | 41 |
+| 100%, 3 reused frames | 46 |
+
+**Known:** in the one run compared so far (a night scene, 100%, 1 reused frame) the picture was clearly bluer than without the network; at 75% without reuse it was not. The cause is not found yet, so leave frame reuse off.
+
+**Not tested yet:** XeSS with the network, frame generation with it, other scenes, and any card but the RX 7900 XTX.
 
 ### PC Setup
 

@@ -81,7 +81,7 @@ pub(super) fn setting(key: &str) -> Option<(&'static str, &'static str)> {
         ),
         "neural_rendering" => (
             "神经渲染 (DLSS 5)",
-            "实验性功能。在 FSR 输出上运行 DLSS 5 神经渲染网络。支持 RX 7000 和 RX 9000 系列，需要用你自己的 nvngx_dlssnr.dll 提取模型。",
+            "实验性功能。在 FSR 或 XeSS 输出上运行 DLSS 5 神经渲染网络。支持 RX 7000 和 RX 9000 系列，需要用你自己的 nvngx_dlssnr.dll 提取模型。",
         ),
         "neural_rendering_scale" => (
             "神经渲染分辨率",

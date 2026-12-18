@@ -531,7 +531,7 @@ export const friendlyDescriptions: Record<string, string> = {
   ray_reconstruction: 'Replaces built-in spatial RT denoisers with NVIDIA DLSS Ray Reconstruction (Preset F). Requires nvngx_dlssd.dll in Runtimes.',
   upscaler_sharpening: 'Post-upscale sharpening strength (HDR-safe AMD RCAS/CAS for DLSS, built-in RCAS for FSR).',
   upscaler_sharpener: 'DLSS sharpening filter: RCAS prevents halos and damps RT grain (default); CAS adds extra micro-contrast pop.',
-  neural_rendering: 'Experimental DLSS 5 lighting and detail on FSR, off by default. RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll (see the README).',
+  neural_rendering: 'Experimental DLSS 5 lighting and detail on FSR or XeSS, off by default. RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll (see the README).',
   neural_rendering_scale: 'Lower values cost less FPS but keep less fine detail.',
   neural_reuse: 'Runs the network on fewer frames and rebuilds the rest: more FPS for some VRAM, but fast motion looks worse and frame times are less even.',
   frame_generation: 'Inserts generated frames between rendered frames for smoother motion (FSR is 2×; XeSS is 2× on NVIDIA/AMD and up to 4× on Intel Arc).',
