@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "larp-launcher"
-version = "1.4.2-pre.3"
+version = "1.4.2-pre.4"
 dependencies = [
  "anyhow",
  "larp-core",
