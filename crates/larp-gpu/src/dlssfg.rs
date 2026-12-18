@@ -1189,6 +1189,25 @@ fn failed_or_stopped_pacer_cannot_accept_pairs() {
     worker.unwrap().join().unwrap();
 }
 
+// A positive DXGI status must not trigger a second Present on the host path.
+fn adaptive_flip_failed(has_flip_queue: bool, result: windows::core::HRESULT) -> bool {
+    has_flip_queue && result.is_err()
+}
+
+#[test]
+fn adaptive_flip_only_fails_on_error_status() {
+    use windows::Win32::Foundation::{DXGI_STATUS_MODE_CHANGED, DXGI_STATUS_OCCLUDED, S_OK};
+    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
+
+    for status in [S_OK, DXGI_STATUS_MODE_CHANGED, DXGI_STATUS_OCCLUDED] {
+        assert!(!adaptive_flip_failed(true, status));
+    }
+    for error in [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET] {
+        assert!(adaptive_flip_failed(true, error));
+        assert!(!adaptive_flip_failed(false, error));
+    }
+}
+
 impl Presenting {
     fn new(host: &Host, swap_chain: &IDXGISwapChain3, window: ([u32; 2], DXGI_FORMAT)) -> Option<Presenting> {
         // SAFETY: plain object creation.
@@ -1424,8 +1443,8 @@ impl Presenting {
         // SAFETY: our swap chain, ordered after the current buffer's copy.
         let result = unsafe { self.swap_chain.Present(0, crate::host::present_flags()) };
         crate::host::presented(result);
-        if self.flip_queue.is_some() && result.0 != 0 {
-            if result.is_err() && let Some(host) = crate::host::host() {
+        if adaptive_flip_failed(self.flip_queue.is_some(), result) {
+            if let Some(host) = crate::host::host() {
                 // SAFETY: a query on the live host device.
                 if unsafe { host.device.GetDeviceRemovedReason() }.is_err() {
                     crate::host::fail(format_args!("device removed at Present ({result:?})"));
