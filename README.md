@@ -28,6 +28,8 @@
    powershell -ExecutionPolicy Bypass -File .\play.ps1 -Game 'D:\Games\YourGameFolder'
    ```
 
+   When an update is available, the launcher shows the release notes in its update banner.
+
    The game folder is the one that holds `MicrosoftGame.config` and the executable it names. It is remembered, so later starts need only `.\play.ps1`.
 4. **The first start**
    - It downloads VODKA's replacement shaders from [VODKA's own v0.6.1 release](https://github.com/skuza-oss/vodka/releases/tag/v0.6.1), and Microsoft's Direct3D 12 runtime and AMD FidelityFX from their publishers (`get-runtimes.ps1`, which checks each file against a pinned SHA-256; the launcher does the same on its Runtimes page). This repository and its releases hold no shaders.
@@ -107,6 +109,8 @@ For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` fro
 ### GUI launcher
 
 Keep `vodka-launcher.exe` beside `vodka.exe` and open it. Point it to your game folder, install the verified runtimes (including NVIDIA Streamline and built-in **MFG-Unlocker** for RTX 20/30/40 DLSS Frame Generation), customize your theme in **Settings → Game & Paths** (synced live to the in-game `F9` performance HUD, `F10` menu, and Compiling Pipelines banner via `LARP_OVERLAY_THEME`), remap controls in **Settings → Keybinds**, adjust your quick graphics settings on the Play screen, and hit **Play**. Settings auto-save directly to `settings.ini` and the launcher config, and the launcher automatically checks GitHub Releases for SHA-256-verified updates. The launcher uses Microsoft Edge WebView2.
+
+**Settings → Advanced → Custom Environment Variables** includes diagnostic presets with their exact environment values and an explanation beside each button (below it on smaller windows). Click again to remove a preset; the two DRED modes are alternatives. These options are for troubleshooting and can reduce performance or change rendering.
 
 ### Command line
 
@@ -305,6 +309,8 @@ Install Rust via rustup, Visual Studio Build Tools with the C++ x64 workload and
 The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and `vodka-znver5.exe` with `-C target-cpu=znver5` (in `<TargetDir>\znver5`; `-NoZen5` leaves it out), and writes `dist\vodka-rdna-win64`, its ZIP, and `dist\SHA256SUMS.txt`. The replacement shaders are not part of it: `scripts\shader-pack.sha256` lists VODKA v0.6.1's, which the launcher and `play.ps1` download. Use `-TargetDir` to choose the Cargo output location or `-SkipBuild` to repackage an existing compatible release build. To run a source build, extract the resulting ZIP outside the checkout and follow the quick start.
 
 For a launcher build, install Node.js, pnpm, and WebView2. In `launcher\`, run `pnpm install` and `pnpm tauri build`. The packager bundles the launcher as `vodka-launcher.exe` when available.
+
+For releases, build from the intended release commit with `.\scripts\build-release.ps1` without `-SkipBuild`, then open `vodka-launcher.exe` from the generated package and check that the navigation wordmark and Windows window title say VODKA-RDNA. Publish the verified package and its matching `SHA256SUMS.txt` through the usual release process. Merging a branding change alone does not update an installed launcher; users receive it after a release containing it is installed or offered by the updater.
 
 ## License and credits
 

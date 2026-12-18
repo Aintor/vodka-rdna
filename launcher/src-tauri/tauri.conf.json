@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "VODKA",
+  "productName": "VODKA-RDNA",
   "version": "1.4.2-pre.3",
   "identifier": "app.vglalala.vodka-rdna",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [{
       "label": "main",
       "create": false,
-      "title": "VODKA",
+      "title": "VODKA-RDNA",
       "decorations": false,
       "width": 1040,
       "height": 700,
