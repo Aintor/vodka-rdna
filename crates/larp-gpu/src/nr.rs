@@ -207,6 +207,80 @@ pub fn prepare() -> Result<String, String> {
     ANSWER.get_or_init(|| load(device, &folder)).clone()
 }
 
+/// Where loading the library stands. It is loaded on a thread of its own:
+/// what asks for it are the title's render thread and the menu, which the
+/// load (the library, its check of the device) would hold up.
+#[derive(Debug)]
+enum Loader {
+    Idle,
+    Loading,
+    Loaded,
+    /// Why not; `files`: the library or the model was not there.
+    Missing { why: String, files: bool },
+}
+
+static LOADER: Mutex<Loader> = Mutex::new(Loader::Idle);
+
+impl Loader {
+    /// Whether to load now: nothing was tried yet, or files that were
+    /// missing are `there`. True once: the load is then under way.
+    fn begin(&mut self, there: impl FnOnce() -> bool) -> bool {
+        let start = match self {
+            Loader::Idle => true,
+            Loader::Missing { files: true, .. } => there(),
+            _ => false,
+        };
+        if start {
+            *self = Loader::Loading;
+        }
+        start
+    }
+
+    fn ended(&mut self, result: Result<(), String>, files: bool) {
+        *self = match result {
+            Ok(()) => Loader::Loaded,
+            Err(why) => Loader::Missing { why, files },
+        };
+    }
+
+    /// Asked for anew: a load that failed may be tried again.
+    fn again(&mut self) {
+        if let Loader::Missing { .. } = self {
+            *self = Loader::Idle;
+        }
+    }
+
+    fn why(&self) -> &str {
+        match self {
+            Loader::Idle | Loader::Loading => "loading the library",
+            Loader::Loaded => "",
+            Loader::Missing { why, .. } => why,
+        }
+    }
+}
+
+/// Loads the library on its own thread where that is due, and says why it
+/// is not there. `look`: whether to look for files that were missing.
+fn load_aside(look: bool) -> String {
+    let files = || folder().and_then(|folder| check_folder(&folder)).is_ok();
+    let mut loader = LOADER.lock().unwrap_or_else(|e| e.into_inner());
+    if loader.begin(|| look && files()) {
+        let load = move || {
+            let result = prepare();
+            match &result {
+                Ok(path) => tracing::info!(path, "neural rendering: the library is loaded"),
+                Err(why) => tracing::warn!(why, "neural rendering: not there"),
+            }
+            let missing = !files();
+            LOADER.lock().unwrap_or_else(|e| e.into_inner()).ended(result.map(drop), missing);
+        };
+        if let Err(e) = std::thread::Builder::new().name("larp neural rendering".into()).spawn(load) {
+            loader.ended(Err(format!("no thread to load it on: {e}")), false);
+        }
+    }
+    loader.why().to_owned()
+}
+
 fn check_card(device: &ID3D12Device) -> Result<(), String> {
     // SAFETY: plain DXGI calls on the live host device's adapter.
     let card = unsafe {
@@ -301,10 +375,9 @@ pub fn status() -> String {
     if !asked() {
         return String::new();
     }
-    match (prepare(), API.get()) {
-        (Err(why), _) => why,
-        (Ok(_), Some(api)) => line(&read_status(api)),
-        (Ok(_), None) => String::new(),
+    match API.get() {
+        Some(api) => line(&read_status(api)),
+        None => load_aside(true),
     }
 }
 
@@ -429,8 +502,6 @@ fn frame_of(list: *mut c_void, i: &Inputs, stale: bool, reuse: u32, scale: f32) 
 struct Run {
     ran_last: bool,
     refused: u32,
-    /// The library could not be loaded since it was last asked for.
-    missing: bool,
 }
 
 impl Run {
@@ -446,7 +517,7 @@ impl Run {
     }
 }
 
-static RUN: Mutex<Run> = Mutex::new(Run { ran_last: false, refused: 0, missing: false });
+static RUN: Mutex<Run> = Mutex::new(Run { ran_last: false, refused: 0 });
 /// Given up on, until it is turned off and on again.
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
@@ -466,11 +537,15 @@ impl Drop for Done {
 /// Whether this frame is to be given to [`record`]; asked once a frame, on
 /// or off. Off, it has the library let go of its card memory.
 fn wanted() -> bool {
+    if !asked() && !RESTART.load(Relaxed) && !HOLDS.load(Relaxed) {
+        return false;
+    }
     let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
     let restart = RESTART.swap(false, Relaxed);
     if restart {
         STOPPED.store(false, Relaxed);
         *run = Run::default();
+        LOADER.lock().unwrap_or_else(|e| e.into_inner()).again();
     }
     let on = asked() && !STOPPED.load(Relaxed);
     if !on {
@@ -481,10 +556,13 @@ fn wanted() -> bool {
         if (restart || !on) && HOLDS.load(Relaxed) && unsafe { (api.release)() } == 0 {
             HOLDS.store(false, Relaxed);
         }
-    } else if on && !run.missing {
-        run.missing = prepare().is_err();
+        on
+    } else {
+        if on {
+            load_aside(false);
+        }
+        false
     }
-    on && API.get().is_some()
 }
 
 /// Runs the network on an upscaled frame, in place, where the list stands.
@@ -572,6 +650,27 @@ mod tests {
         ] {
             assert_eq!(cause(why), cause_is);
         }
+    }
+
+    #[test]
+    fn the_library_is_loaded_once_and_again_only_when_that_can_help() {
+        let (there, gone) = (|| true, || false);
+        let mut l = Loader::Idle;
+        assert!(l.begin(gone), "nothing tried yet");
+        assert!(!l.begin(there), "one load at a time");
+        l.ended(Err("no model".to_owned()), true);
+        assert_eq!(l.why(), "no model");
+        assert!(!l.begin(gone), "the files are still missing");
+        assert!(l.begin(there), "the player has made them");
+        // refused by the card: the files do not change that, only asking anew
+        l.ended(Err("it runs on AMD cards only".to_owned()), false);
+        assert!(!l.begin(there));
+        l.again();
+        assert!(l.begin(gone));
+        l.again();
+        assert!(!l.begin(there), "a load under way is left to end");
+        l.ended(Ok(()), false);
+        assert!(!l.begin(there) && l.why().is_empty());
     }
 
     #[test]

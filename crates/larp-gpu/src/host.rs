@@ -1827,7 +1827,7 @@ fn create() -> windows::core::Result<Host> {
         // (with no display on, Windows puts the processor's graphics first
         // even where high performance is asked for).
         let fastest = std::env::var("LARP_GPU").is_ok_and(|v| v.trim().eq_ignore_ascii_case("high"));
-        let adapter = if fastest { fastest_card() } else { None };
+        let adapter = if fastest { roomiest_card() } else { None };
         D3D12CreateDevice(adapter.as_ref(), D3D_FEATURE_LEVEL_12_0, &mut device)?;
         let device = device.ok_or_else(windows::core::Error::empty)?;
         // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
@@ -17882,7 +17882,7 @@ fn most_memory(cards: &[(bool, usize)]) -> Option<usize> {
 }
 
 /// The card `LARP_GPU=high` asks for.
-fn fastest_card() -> Option<windows::core::IUnknown> {
+fn roomiest_card() -> Option<windows::core::IUnknown> {
     // SAFETY: plain DXGI calls.
     let cards: Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)> = unsafe {
         let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
@@ -17899,7 +17899,7 @@ fn fastest_card() -> Option<windows::core::IUnknown> {
 #[cfg(test)]
 mod card_choice_tests {
     #[test]
-    fn the_fastest_card_is_the_one_with_the_most_memory_of_its_own() {
+    fn the_roomiest_card_is_the_one_with_the_most_memory_of_its_own() {
         // As Windows lists them with no display on: the processor's graphics first.
         let (software, card) = (true, false);
         assert_eq!(super::most_memory(&[(card, 485), (card, 24516), (software, 0)]), Some(1));

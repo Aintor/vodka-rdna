@@ -421,6 +421,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
             result = Some(unsafe { (api.dispatch)(&mut *context, &d.header) });
+            drop(context);
             if result == Some(ffx::OK) {
                 let raw = |i: usize| host[i].map_or(std::ptr::null_mut(), |r| r.as_raw());
                 let stands = |i: usize| crate::nr::Named {

@@ -813,7 +813,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Neural Rendering (DLSS 5)": "神经渲染（DLSS 5）",
   "Neural Rendering resolution": "神经渲染分辨率",
   "Neural Rendering frame reuse": "神经渲染帧复用",
-  "Experimental DLSS 5 lighting and detail on FSR, off by default. RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll (see the README).": "实验性功能，在 FSR 画面上增强 DLSS 5 光照与细节，默认关闭。支持 RX 7000 和 RX 9000 系列，需要用你自己的 nvngx_dlssnr.dll 提取模型（见 README）。",
+  "Experimental DLSS 5 lighting and detail on FSR or XeSS, off by default. RX 7000 and RX 9000 cards. Needs a model made from your own nvngx_dlssnr.dll (see the README).": "实验性功能，在 FSR 或 XeSS 画面上增强 DLSS 5 光照与细节，默认关闭。支持 RX 7000 和 RX 9000 系列，需要用你自己的 nvngx_dlssnr.dll 提取模型（见 README）。",
   "Lower values cost less FPS but keep less fine detail.": "数值越低，帧数损失越小，但保留的细节也越少。",
   "Runs the network on fewer frames and rebuilds the rest: more FPS for some VRAM, but fast motion looks worse and frame times are less even.": "网络只在部分帧上运行，其余帧由其重建：用少量显存换取更高帧数，但快速运动时画质下降，帧时间也不够均匀。",
   "Only on AMD cards with Upscaler set to FSR, XeSS or Auto.": "仅限 AMD 显卡，且超分辨率需设为 FSR、XeSS 或自动。",
