@@ -340,10 +340,14 @@ pub(crate) fn proxy_asked() -> bool {
         Some("0" | "off" | "false") => Some(false),
         _ => None,
     });
-    asked.unwrap_or_else(|| {
-        !generation_fixed_off(std::env::var("LARP_FRAME_GENERATION").ok().as_deref())
-            && larp_shader::emit::host_is_amd()
-    })
+    // Read once like LARP_FSR_FG_PROXY: the variable is fixed for the run.
+    static FIXED_OFF: OnceLock<bool> = OnceLock::new();
+    let fixed_off = || {
+        *FIXED_OFF.get_or_init(|| {
+            generation_fixed_off(std::env::var("LARP_FRAME_GENERATION").ok().as_deref())
+        })
+    };
+    asked.unwrap_or_else(|| !fixed_off() && larp_shader::emit::host_is_amd())
 }
 
 /// `LARP_FRAME_GENERATION` (`var`) fixes frame generation off for the run (the launcher's safe
