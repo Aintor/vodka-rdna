@@ -1,0 +1,327 @@
+//! Neural rendering on AMD cards: the DLSS 5 network run by `vodka_nr.dll`
+//! (`native/nr`, over mochizuki0323's DLSSNR-AMD) on FSR's output
+//! (`crate::fsr`). Experimental and off by default ([`ask`]).
+//!
+//! The library is loaded and called by function pointer, and only once it
+//! is asked for: a run that never turns it on never touches it. It is found
+//! in the folder `LARP_NR_PATH` names, else in `nr\` beside the program.
+//! The network's weights are NVIDIA's and come with neither: the player
+//! makes them from an nvngx_dlssnr.dll of their own, with
+//! `dlssnr_extract_model.exe` in the same folder.
+//!
+//! It runs on the RX 7000 and RX 9000 cards. Whatever it cannot do leaves
+//! the frame as FSR made it.
+
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
+use windows::core::Interface;
+
+/// The library's file name.
+const LIBRARY: &str = "vodka_nr.dll";
+/// `VNR_ABI` (`native/nr/vodka_nr.h`).
+const ABI: u32 = 1;
+
+/// `VnrFrame`.
+#[repr(C)]
+struct Frame {
+    size: u32,
+    flags: u32,
+    list: *mut c_void,
+    output: *mut c_void,
+    depth: *mut c_void,
+    motion: *mut c_void,
+    exposure: *mut c_void,
+    width: u32,
+    height: u32,
+    motion_w: u32,
+    motion_h: u32,
+    depth_w: u32,
+    depth_h: u32,
+    motion_scale_x: f32,
+    motion_scale_y: f32,
+    pre_exposure: f32,
+    reuse_frames: u32,
+    scale: f32,
+    reserved: u32,
+}
+
+/// `VnrStatus`.
+#[repr(C)]
+struct Status {
+    size: u32,
+    building: u32,
+    gpu_ms: f32,
+    reserved: u32,
+    vram_bytes: u64,
+    network: [u8; 64],
+    why: [u8; 256],
+}
+
+impl Status {
+    fn empty() -> Status {
+        Status {
+            size: size_of::<Status>() as u32,
+            building: 0,
+            gpu_ms: 0.0,
+            reserved: 0,
+            vram_bytes: 0,
+            network: [0; 64],
+            why: [0; 256],
+        }
+    }
+}
+
+type Create = unsafe extern "C" fn(*mut c_void) -> u32;
+type Record = unsafe extern "C" fn(*const Frame, *mut u64) -> u32;
+type FrameDone = unsafe extern "C" fn(u64);
+type GetStatus = unsafe extern "C" fn(*mut Status);
+
+/// The library's calls; it locks for itself.
+struct Api {
+    record: Record,
+    frame_done: FrameDone,
+    status: GetStatus,
+}
+
+static API: OnceLock<Api> = OnceLock::new();
+
+static ASKED: AtomicBool = AtomicBool::new(false);
+static REUSE: AtomicU32 = AtomicU32::new(0);
+static SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+/// Turns it on or off (the layer's settings).
+pub fn ask(on: bool) {
+    ASKED.store(on, Relaxed);
+}
+
+/// Whether it is asked for.
+pub fn asked() -> bool {
+    ASKED.load(Relaxed)
+}
+
+/// Frames rebuilt along the motion vectors after each one the network runs
+/// on, 0 to 3: more frames a second for some card memory.
+pub fn ask_reuse(frames: u32) {
+    REUSE.store(reuse_in_range(frames), Relaxed);
+}
+
+/// The network's size as a part of the output's, 0.5 to 1.
+pub fn ask_scale(scale: f64) {
+    SCALE.store(scale_in_range(scale).to_bits(), Relaxed);
+}
+
+fn reuse_in_range(frames: u32) -> u32 {
+    frames.min(3)
+}
+
+fn scale_in_range(scale: f64) -> f32 {
+    if scale.is_nan() { 1.0 } else { scale.clamp(0.5, 1.0) as f32 }
+}
+
+/// Whether the card can run the network, else why not. A card the library
+/// does not know either is refused by its own check.
+fn supported(vendor: u32, device: u32) -> Result<(), String> {
+    if vendor != 0x1002 {
+        return Err("it runs on AMD cards only".to_owned());
+    }
+    if larp_shader::emit::rdna2_device(device) {
+        return Err("it needs an RX 7000 or RX 9000 card".to_owned());
+    }
+    Ok(())
+}
+
+fn folder() -> Result<PathBuf, String> {
+    if let Some(folder) = std::env::var_os("LARP_NR_PATH").filter(|p| !p.is_empty()) {
+        return Ok(folder.into());
+    }
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(program.parent().ok_or("the program has no folder")?.join("nr"))
+}
+
+/// Whether `folder` holds the library and a model, else what is missing.
+fn check_folder(folder: &Path) -> Result<(), String> {
+    if !folder.join(LIBRARY).is_file() {
+        return Err(format!("no {LIBRARY} in {}", folder.display()));
+    }
+    let data = folder.join("dlssnr-amd");
+    if ["CC_SMALL_FP8.bin", "CC_SILVER_AARDWOLD.bin"].iter().any(|model| data.join(model).is_file()) {
+        return Ok(());
+    }
+    Err(format!(
+        "no model (CC_SMALL_FP8.bin) in {}: make it from your own nvngx_dlssnr.dll with dlssnr_extract_model.exe",
+        data.display()
+    ))
+}
+
+fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
+    use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+    // SAFETY: a loaded module and a terminated name.
+    match unsafe { GetProcAddress(module as _, name.as_ptr().cast()) } {
+        Some(f) => Ok(f as usize),
+        None => Err(format!("{LIBRARY} has no {}", name.to_string_lossy())),
+    }
+}
+
+/// Loads the library once the host device is made. Ok: the line to print;
+/// Err: why it is not used. Calling again returns the first answer.
+pub fn prepare() -> Result<String, String> {
+    static ANSWER: OnceLock<Result<String, String>> = OnceLock::new();
+    // (asked before the host device is made: not answered for good)
+    if ANSWER.get().is_none() && crate::host::host().is_none() {
+        return Err("no host D3D12 device yet".to_owned());
+    }
+    ANSWER.get_or_init(load).clone()
+}
+
+fn load() -> Result<String, String> {
+    use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    let device = &crate::host::host().ok_or("no host D3D12 device")?.device;
+    // SAFETY: plain DXGI calls on the live host device's adapter.
+    let card = unsafe {
+        CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+            .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid()))
+            .and_then(|adapter| adapter.GetDesc1())
+    }
+    .map_err(|e| format!("the card could not be asked what it is: {e}"))?;
+    supported(card.VendorId, card.DeviceId)?;
+    let folder = folder()?;
+    check_folder(&folder)?;
+    let path = folder.join(LIBRARY);
+    let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain(Some(0)).collect();
+    // SAFETY: a terminated path.
+    let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    if module.is_null() {
+        return Err(format!("{} did not load: {}", path.display(), std::io::Error::last_os_error()));
+    }
+    let module = module as usize;
+    // SAFETY: the library's exports, of these signatures (`vodka_nr.h`).
+    let (abi, create, api) = unsafe {
+        (
+            std::mem::transmute::<usize, unsafe extern "C" fn() -> u32>(export(module, c"vnr_abi")?),
+            std::mem::transmute::<usize, Create>(export(module, c"vnr_create")?),
+            Api {
+                record: std::mem::transmute::<usize, Record>(export(module, c"vnr_record")?),
+                frame_done: std::mem::transmute::<usize, FrameDone>(export(module, c"vnr_frame_done")?),
+                status: std::mem::transmute::<usize, GetStatus>(export(module, c"vnr_status")?),
+            },
+        )
+    };
+    // SAFETY: takes nothing.
+    let made_for = unsafe { abi() };
+    if made_for != ABI {
+        return Err(format!("{} is of another version ({made_for}, not {ABI})", path.display()));
+    }
+    // SAFETY: the live host device, which the library keeps a reference to.
+    let code = unsafe { create(device.as_raw()) };
+    if code != 0 {
+        return Err(format!("{LIBRARY} refused the device ({code}): {}", text(&read_status(&api).why)));
+    }
+    let _ = API.set(api);
+    Ok(path.display().to_string())
+}
+
+fn read_status(api: &Api) -> Status {
+    let mut status = Status::empty();
+    // SAFETY: a status of the size it says.
+    unsafe { (api.status)(&mut status) };
+    status
+}
+
+fn text(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+fn line(status: &Status) -> String {
+    let (network, why) = (text(&status.network), text(&status.why));
+    if status.building != 0 {
+        "building the network".to_owned()
+    } else if !why.is_empty() {
+        format!("not running: {why}")
+    } else if network.is_empty() {
+        "waiting for the first frame".to_owned()
+    } else {
+        format!("{network}, {:.1} ms, {} MB", status.gpu_ms, status.vram_bytes >> 20)
+    }
+}
+
+/// How it stands, for the menu; empty while it is off.
+pub fn status() -> String {
+    if !asked() {
+        return String::new();
+    }
+    match (prepare(), API.get()) {
+        (Err(why), _) => why,
+        (Ok(_), Some(api)) => line(&read_status(api)),
+        (Ok(_), None) => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_matches_the_c_layout() {
+        assert_eq!(size_of::<Frame>(), 96);
+        assert_eq!(std::mem::offset_of!(Frame, list), 8);
+        assert_eq!(std::mem::offset_of!(Frame, width), 48);
+        assert_eq!(std::mem::offset_of!(Frame, reuse_frames), 84);
+        assert_eq!(std::mem::offset_of!(Frame, scale), 88);
+        assert_eq!(size_of::<Status>(), 344);
+        assert_eq!(std::mem::offset_of!(Status, vram_bytes), 16);
+        assert_eq!(std::mem::offset_of!(Status, why), 88);
+    }
+
+    #[test]
+    fn a_folder_without_a_model_says_which_file_is_missing() {
+        let dir = std::env::temp_dir().join(format!("vodka-nr-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("dlssnr-amd")).unwrap();
+        let no_library = check_folder(&dir).unwrap_err();
+        std::fs::write(dir.join(LIBRARY), b"").unwrap();
+        let no_model = check_folder(&dir).unwrap_err();
+        std::fs::write(dir.join("dlssnr-amd/CC_SILVER_AARDWOLD.bin"), b"").unwrap();
+        let older_model = check_folder(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(no_library.contains("vodka_nr.dll"), "{no_library}");
+        assert!(no_model.contains("CC_SMALL_FP8.bin") && no_model.contains("dlssnr_extract_model"), "{no_model}");
+        assert_eq!(older_model, Ok(()));
+    }
+
+    #[test]
+    fn what_is_asked_for_stays_in_range() {
+        for (asked, taken) in [(0, 0), (1, 1), (3, 3), (9, 3)] {
+            assert_eq!(reuse_in_range(asked), taken);
+        }
+        for (asked, taken) in [(1.0, 1.0), (0.75, 0.75), (0.1, 0.5), (2.0, 1.0), (f64::NAN, 1.0)] {
+            assert_eq!(scale_in_range(asked), taken);
+        }
+    }
+
+    #[test]
+    fn rdna2_and_other_vendors_are_refused() {
+        assert!(supported(0x1002, 0x744C).is_ok(), "RX 7900 XTX");
+        assert!(supported(0x1002, 0x7550).is_ok(), "RX 9070 XT");
+        assert!(supported(0x1002, 0x73BF).unwrap_err().contains("RX 7000"), "RX 6900 XT");
+        assert!(supported(0x10DE, 0x2684).unwrap_err().contains("AMD"), "RTX 4090");
+    }
+
+    #[test]
+    fn the_status_says_what_it_does() {
+        let mut s = Status::empty();
+        assert_eq!(line(&s), "waiting for the first frame");
+        s.building = 1;
+        assert_eq!(line(&s), "building the network");
+        s.building = 0;
+        s.gpu_ms = 4.26;
+        s.vram_bytes = 900 << 20;
+        s.network[..5].copy_from_slice(b"SMALL");
+        assert_eq!(line(&s), "SMALL, 4.3 ms, 900 MB");
+        s.why[..7].copy_from_slice(b"no card");
+        assert_eq!(line(&s), "not running: no card");
+    }
+}
