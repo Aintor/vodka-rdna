@@ -66,8 +66,6 @@ VNR_API void vnr_frame_done(uint64_t token);
 // afresh. What lists still running use goes once they are done: called again until it returns 0, nothing held.
 VNR_API uint32_t vnr_release(void);
 VNR_API void vnr_status(VnrStatus* out);
-// The process ends: everything is left as it is.
-VNR_API void vnr_abandon(void);
 
 #ifdef __cplusplus
 }

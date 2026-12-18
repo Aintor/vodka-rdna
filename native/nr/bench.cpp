@@ -113,12 +113,11 @@ void move(ID3D12GraphicsCommandList* list, ID3D12Resource* r, D3D12_RESOURCE_STA
     list->ResourceBarrier(1, &b);
 }
 
-// Ends as the game does: nothing of the network's is destroyed (AMD's driver stops a process that does so at its end).
+// Ends as the game may, with the DLLs told of it: its exit code does not come through when AMD's driver stops a process
+// that destroys the network's pipelines at its end, which the library has to keep from happening.
 [[noreturn]] void quit(int code) {
     std::fflush(stdout);
-    vnr_abandon();
-    TerminateProcess(GetCurrentProcess(), UINT(code));
-    std::abort();
+    ExitProcess(UINT(code));
 }
 
 struct Slot {
@@ -325,6 +324,7 @@ int main(int argc, char** argv) {
                      double(left_again) / 1048576.0);
         quit(4);
     }
+    if (play(0, 30, false)) quit(4);   // the game ends with the network in use: so does this
     if (const HRESULT removed = device->GetDeviceRemovedReason(); FAILED(removed)) fail("device removed", removed);
 
     void *was = nullptr, *is = nullptr;

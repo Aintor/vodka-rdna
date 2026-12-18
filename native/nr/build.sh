@@ -19,6 +19,8 @@ if [[ ! -d "$src/.git" ]]; then
 fi
 git -C "$src" checkout -q "$commit"
 cd -- "$src"
+# The one thing its downloads take by "latest" and not by commit or SHA-256 (DXVK, for its DX9 route; not in our package)
+export NR_GE_PROTON=GE-Proton11-19
 package=artifacts/windows/package-build
 if [[ ! -f "$package/.done" ]]; then
     bash fetch_deps.sh --windows
@@ -34,11 +36,11 @@ for unit in vodka_nr picture_copy direct_state stubs backend_release; do
     "$cxx" "${flags[@]}" -c "$here/$unit.cpp" -o "$out/$unit.o"
 done
 
-# DLSSNR-AMD's plugin without its entry, menu, capture and hooks (its backend is in backend_release.o)
+# DLSSNR-AMD's plugin without its entry, menu, crash handler and hook library (its backend is in backend_release.o)
 objs=("$out/vodka_nr.o" "$out/picture_copy.o" "$out/direct_state.o" "$out/stubs.o" "$out/backend_release.o")
 for name in d3d12_passthrough d3d12_passthrough_net renodx_d3d12 frame_reuse_d3d12 nr_wilsjo2 \
-            model session bridge d3d12split config interop vram_ledger log crash vkdevice nr_runtime nr_native_plan \
-            nr_renodx nr_frame_reuse renodx_route screenshot mh_hook mh_buffer mh_trampoline mh_hde; do
+            model session bridge d3d12split config interop vram_ledger log vkdevice nr_runtime nr_native_plan \
+            nr_renodx nr_frame_reuse renodx_route screenshot; do
     objs+=("$objects/$name.o")
 done
 ldflags=(-ld3d12 -ld3d11 -ldxgi -lole32 -lversion -static -static-libgcc -static-libstdc++)
@@ -54,7 +56,6 @@ cp -- LICENSE "$dest/licenses/DLSSNR-AMD.txt"
 cp -- THIRD_PARTY.md "$dest/licenses/DLSSNR-AMD-THIRD_PARTY.md"
 cp -- windows/shaders/renodx/LICENSE "$dest/licenses/RenoDX.txt"
 cp -- windows/shaders/passes/include/fsr1/LICENSE.txt "$dest/licenses/AMD-FSR1.txt"
-cp -- artifacts/ref/DLSS5-Feeder/external/minhook/LICENSE.txt "$dest/licenses/MinHook.txt"
 find "$package/package" -iname '*LICENSE*' -type f ! -path '*/dlssnr-amd/*' | while IFS= read -r f; do
     cp -- "$f" "$dest/licenses/$(basename -- "$(dirname -- "$f")")-$(basename -- "$f")"
 done

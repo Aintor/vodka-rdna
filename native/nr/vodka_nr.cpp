@@ -11,6 +11,7 @@
 #include "nr_d3d12_passthrough_net.hpp"
 #include "nr_dlssnr_model.hpp"
 #include "nr_gpu_completion.hpp"
+#include "nr_pe_bridge.hpp"
 #include "nr_pe_config.hpp"
 #include "nr_pe_log.hpp"
 #include "nr_renodx.hpp"
@@ -27,6 +28,9 @@ namespace direct = nr::pe::d3d12_passthrough;
 
 namespace nr::pe::d3d12_passthrough {
 bool vodka_release();   // backend_release.cpp
+}
+namespace nr::asi {
+void wilsjo2_abandon_at_exit();   // nr_asi_wilsjo2.hpp
 }
 
 namespace {
@@ -198,7 +202,7 @@ uint32_t vnr_release(void) {
         return direct::vodka_release() && copies ? 0 : 1;
     } catch (const std::exception& e) {
         g_why = e.what();
-        return 0;
+        return 1;   // what it still holds is not known: asked again
     }
 }
 
@@ -218,6 +222,16 @@ void vnr_status(VnrStatus* out) {
     copy_text(out->why, sizeof out->why, g_why);
 }
 
-void vnr_abandon(void) { direct::abandon_at_exit(); }
+// The process ends with the library in it: what it holds is left as it is. AMD's driver stops a process that destroys
+// the network's pipelines then (0xC0000409), which the destructors run after this would do.
+BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID process_ends) {
+    if (reason == DLL_PROCESS_DETACH && process_ends) {
+        nr::dlssnr::abandon_at_exit();
+        nr::asi::wilsjo2_abandon_at_exit();
+        nr::pe::bridge::Device::abandon_at_exit();
+        direct::abandon_at_exit();
+    }
+    return TRUE;
+}
 
 }  // extern "C"
