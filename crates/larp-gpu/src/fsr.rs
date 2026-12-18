@@ -94,9 +94,11 @@ const OUTPUT: usize = 6;
 const REQUIRED: [usize; 3] = [0, 1, 2];
 
 /// `FFX_UPSCALE_ENABLE_*` create flags the frame generation is told.
+const HDR: u32 = 1 << 0;
 const DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
 const MV_JITTERED: u32 = 1 << 2;
 const DEPTH_INVERTED: u32 = 1 << 3;
+const AUTO_EXPOSURE: u32 = 1 << 5;
 
 /// The runtime's answer, at the first ask.
 static PREPARED: OnceLock<Result<String, String>> = OnceLock::new();
@@ -418,6 +420,29 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
             result = Some(unsafe { (api.dispatch)(&mut *context, &d.header) });
+            // On FSR's output, while every input is still as the dispatch
+            // read it.
+            if result == Some(ffx::OK) {
+                let raw = |i: usize| host[i].map_or(std::ptr::null_mut(), |r| r.as_raw());
+                crate::nr::record(
+                    list,
+                    &crate::nr::Inputs {
+                        output: raw(OUTPUT),
+                        depth: raw(1),
+                        vectors: raw(2),
+                        exposure: raw(3),
+                        render: title.render,
+                        upscale: title.upscale,
+                        vectors_scale: title.vectors_scale,
+                        pre_exposure: title.pre_exposure,
+                        reset: title.reset != 0,
+                        hdr: ctx_flags & HDR != 0,
+                        auto_exposure: ctx_flags & AUTO_EXPOSURE != 0,
+                        depth_inverted: ctx_flags & DEPTH_INVERTED != 0,
+                        vectors_at_output: ctx_flags & DISPLAY_RESOLUTION_MV != 0,
+                    },
+                );
+            }
         } else {
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);

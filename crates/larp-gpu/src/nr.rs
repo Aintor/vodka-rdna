@@ -14,7 +14,7 @@
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
@@ -95,7 +95,10 @@ static SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
 /// Turns it on or off (the layer's settings).
 pub fn ask(on: bool) {
-    ASKED.store(on, Relaxed);
+    if !ASKED.swap(on, Relaxed) && on {
+        STOPPED.store(false, Relaxed);
+        RUN.lock().unwrap_or_else(|e| e.into_inner()).refused = 0;
+    }
 }
 
 /// Whether it is asked for.
@@ -261,6 +264,145 @@ pub fn status() -> String {
     }
 }
 
+/// `vnr_record`'s results: it ran; it is not ready yet, with nothing recorded;
+/// it cannot run.
+const RAN: u32 = 0;
+#[cfg(test)]
+const WAITING: u32 = 1;
+const FAILED: u32 = 2;
+
+/// `VnrFrame::flags`.
+const HDR: u32 = 1;
+const DEPTH_INVERTED: u32 = 2;
+const RESET: u32 = 4;
+const AUTO_EXPOSURE: u32 = 8;
+
+/// Frames in a row the library refuses before it is asked no more.
+const GIVE_UP_AFTER: u32 = 300;
+
+/// One upscaler dispatch's host resources, all on its list already: the
+/// output in the unordered access state, the rest readable by compute.
+pub(crate) struct Inputs {
+    pub output: *mut c_void,
+    pub depth: *mut c_void,
+    pub vectors: *mut c_void,
+    /// Null where the title gives none.
+    pub exposure: *mut c_void,
+    pub render: [u32; 2],
+    pub upscale: [u32; 2],
+    /// What brings a vector to pixels of its own extent.
+    pub vectors_scale: [f32; 2],
+    pub pre_exposure: f32,
+    pub reset: bool,
+    pub hdr: bool,
+    pub auto_exposure: bool,
+    pub depth_inverted: bool,
+    pub vectors_at_output: bool,
+}
+
+/// `stale`: the network did not run on the frame before, so what it kept of
+/// the past is not this frame's.
+fn frame_of(list: *mut c_void, i: &Inputs, stale: bool, reuse: u32, scale: f32) -> Frame {
+    let vectors = if i.vectors_at_output { i.upscale } else { i.render };
+    let part = |axis: usize| {
+        let scale = if i.vectors_scale[axis] == 0.0 { 1.0 } else { i.vectors_scale[axis] };
+        scale / vectors[axis].max(1) as f32
+    };
+    let flag = |on: bool, bit: u32| if on { bit } else { 0 };
+    Frame {
+        size: size_of::<Frame>() as u32,
+        flags: flag(i.hdr, HDR)
+            | flag(i.depth_inverted, DEPTH_INVERTED)
+            | flag(i.reset || stale, RESET)
+            | flag(i.auto_exposure || i.exposure.is_null(), AUTO_EXPOSURE),
+        list,
+        output: i.output,
+        depth: i.depth,
+        motion: i.vectors,
+        exposure: i.exposure,
+        width: i.upscale[0],
+        height: i.upscale[1],
+        motion_w: vectors[0],
+        motion_h: vectors[1],
+        depth_w: i.render[0],
+        depth_h: i.render[1],
+        motion_scale_x: part(0),
+        motion_scale_y: part(1),
+        pre_exposure: if i.pre_exposure.is_finite() && i.pre_exposure > 0.0 { i.pre_exposure } else { 1.0 },
+        reuse_frames: reuse,
+        scale,
+        reserved: 0,
+    }
+}
+
+/// How the frames before went.
+#[derive(Default)]
+struct Run {
+    ran_last: bool,
+    refused: u32,
+}
+
+impl Run {
+    fn stale(&self) -> bool {
+        !self.ran_last
+    }
+
+    /// A frame ended with `result`; true when it is time to give up.
+    fn ended(&mut self, result: u32) -> bool {
+        self.ran_last = result == RAN;
+        self.refused = if result == FAILED { self.refused + 1 } else { 0 };
+        self.refused >= GIVE_UP_AFTER
+    }
+}
+
+static RUN: Mutex<Run> = Mutex::new(Run { ran_last: false, refused: 0 });
+/// Given up on, until it is turned off and on again.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Held by the list the network was recorded into, which lets go of it once
+/// it has run or was dropped: the library may then free what it used.
+struct Done(u64);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        if let Some(api) = API.get() {
+            // SAFETY: a token the library gave, returned once.
+            unsafe { (api.frame_done)(self.0) };
+        }
+    }
+}
+
+/// Runs the network on an upscaled frame, in place, where the list stands.
+/// The caller sets the list's state again after it
+/// ([`crate::draw::State::after_foreign`]). Nothing while it is off, and a
+/// frame it cannot run on stays as it is.
+pub(crate) fn record(list: &crate::host::HostList, inputs: &Inputs) {
+    let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    if !asked() || STOPPED.load(Relaxed) {
+        run.ran_last = false;
+        return;
+    }
+    if API.get().is_none() && prepare().is_err() {
+        return;
+    }
+    let Some(api) = API.get() else { return };
+    crate::cardzones::own(list, "layer: neural rendering");
+    let scale = f32::from_bits(SCALE.load(Relaxed));
+    let frame = frame_of(list.list.as_raw(), inputs, run.stale(), REUSE.load(Relaxed), scale);
+    let mut token = 0;
+    // SAFETY: an open host list and the live host resources of its dispatch.
+    let result = unsafe { (api.record)(&frame, &mut token) };
+    if token != 0 {
+        list.hold(Box::new(Done(token)));
+    }
+    if run.ended(result) {
+        STOPPED.store(true, Relaxed);
+        tracing::warn!(why = text(&read_status(api).why), "neural rendering: refused {GIVE_UP_AFTER} frames in a row; off until it is turned on again");
+    } else if result == FAILED && run.refused == 1 {
+        tracing::warn!(why = text(&read_status(api).why), "neural rendering: a frame was left as FSR made it");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,5 +465,91 @@ mod tests {
         assert_eq!(line(&s), "SMALL, 4.3 ms, 900 MB");
         s.why[..7].copy_from_slice(b"no card");
         assert_eq!(line(&s), "not running: no card");
+    }
+    fn inputs() -> Inputs {
+        let at = |n: usize| n as *mut c_void;
+        Inputs {
+            output: at(16),
+            depth: at(32),
+            vectors: at(48),
+            exposure: at(64),
+            render: [1280, 720],
+            upscale: [1920, 1080],
+            vectors_scale: [1280.0, 720.0],
+            pre_exposure: 1.0,
+            reset: false,
+            hdr: false,
+            auto_exposure: false,
+            depth_inverted: false,
+            vectors_at_output: false,
+        }
+    }
+
+    fn frame(i: &Inputs) -> Frame {
+        frame_of(std::ptr::null_mut(), i, false, 0, 1.0)
+    }
+
+    #[test]
+    fn vectors_are_a_part_of_the_screen_over_their_own_extent() {
+        let mut i = inputs();
+        let f = frame(&i);
+        assert_eq!((f.motion_w, f.motion_h, f.depth_w, f.depth_h), (1280, 720, 1280, 720));
+        assert_eq!((f.motion_scale_x, f.motion_scale_y), (1.0, 1.0));
+        i.vectors_at_output = true;
+        i.vectors_scale = [1920.0, -1080.0];
+        let f = frame(&i);
+        assert_eq!((f.motion_w, f.motion_h, f.depth_w, f.depth_h), (1920, 1080, 1280, 720));
+        assert_eq!((f.motion_scale_x, f.motion_scale_y), (1.0, -1.0));
+        // a scale the title leaves out is one (as `crate::dlss` takes it)
+        i.vectors_scale = [0.0, 0.0];
+        assert_eq!(frame(&i).motion_scale_x, 1.0 / 1920.0);
+    }
+
+    #[test]
+    fn history_restarts_on_a_reset_and_after_a_gap() {
+        let mut i = inputs();
+        assert_eq!(frame(&i).flags & RESET, 0);
+        assert_eq!(frame_of(std::ptr::null_mut(), &i, true, 0, 1.0).flags & RESET, RESET);
+        i.reset = true;
+        assert_eq!(frame(&i).flags & RESET, RESET);
+    }
+
+    #[test]
+    fn the_flags_are_the_librarys() {
+        let mut i = inputs();
+        assert_eq!(frame(&i).flags, 0);
+        (i.hdr, i.depth_inverted, i.reset, i.auto_exposure) = (true, true, true, true);
+        assert_eq!(frame(&i).flags, 1 | 2 | 4 | 8);
+        // no exposure texture: the network's own measure
+        (i.hdr, i.depth_inverted, i.reset, i.auto_exposure) = (false, false, false, false);
+        i.exposure = std::ptr::null_mut();
+        assert_eq!(frame(&i).flags, 8);
+    }
+
+    #[test]
+    fn a_bad_pre_exposure_becomes_one() {
+        let mut i = inputs();
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            i.pre_exposure = bad;
+            assert_eq!(frame(&i).pre_exposure, 1.0);
+        }
+    }
+
+    #[test]
+    fn it_stops_after_many_failures_in_a_row_only() {
+        let mut run = Run::default();
+        assert!(run.stale(), "nothing has run yet");
+        run.ended(RAN);
+        assert!(!run.stale());
+        run.ended(WAITING);
+        assert!(run.stale(), "a frame without it leaves the history behind");
+        for _ in 0..GIVE_UP_AFTER - 1 {
+            assert!(!run.ended(FAILED));
+        }
+        assert!(!run.ended(RAN) && !run.stale());
+        for _ in 0..GIVE_UP_AFTER - 1 {
+            assert!(!run.ended(FAILED));
+        }
+        assert!(run.ended(FAILED));
     }
 }
