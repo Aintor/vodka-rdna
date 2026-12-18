@@ -1,9 +1,12 @@
 # Changelog
 
-## 1.4.2-pre.4 — caches kept across updates, faster AMD compute shaders, first-person in the camera menu, F10 frame generation Off for XeSS
+## 1.4.2-pre.4 — experimental DLSS 5 neural rendering on AMD, caches kept across updates, faster AMD compute shaders, first-person in the camera menu
 
 Everything merged into main after 1.4.2-pre.3.
 
+**Download the newest zip files.** Neural rendering needs this version's `vodka-rdna-win64.zip` and the separate `vodka-nr-win64.zip`, extracted beside `vodka.exe`. The launcher's updater fetches only the first, so get `vodka-nr-win64.zip` from the release page yourself.
+
+- **Neural Rendering (DLSS 5) on AMD, experimental, off by default (#329)**: the network runs on the output of FSR or XeSS on RX 7000 and RX 9000 cards, through `vodka_nr.dll` (in `vodka-nr-win64.zip`, built from DLSSNR-AMD). No model is shipped: each player makes it from an `nvngx_dlssnr.dll` of their own. Settings `neural_rendering`, `neural_rendering_scale` and `neural_reuse`. Tried in the game after FSR and after XeSS, on one RX 7900 XTX.
 - **Shader and pipeline caches kept across updates (#263)**: updating no longer deletes the shader and pipeline caches or forces a full Prepare Shaders. Compatible entries are reused; a newly shipped pipeline list is merged into the learned one, and Play prepares first only when that list changed. `LARP_CLEAR_SHADER_CACHE_ON_UPDATE=1` brings back the old clear.
 - **Faster AMD compute shaders (#159)**: on AMD, wave-uniform `WaveReadLaneFirst` is kept and loop limits on jump latches exit through the loop's natural exit. On a Radeon 890M this cut register spills in most pipelines and the top compute shaders' time by about 22% while driving. On by default for AMD only; `LARP_UNIFORM_FIRST_LANE=0` and `LARP_LOOP_EXIT=0` turn them off. Translated shaders are rebuilt once.
 - **First-person in the game's camera menu (#286)**: on game build 1.0.2.1 the native camera prompt offers first person on controller and keyboard, kept in sync with F7 and the Picture setting. `LARP_NO_FIRST_PERSON_PROMPT=1` goes back to the F7/F10 selector only.
@@ -20,9 +23,11 @@ Everything merged into main after 1.4.2-pre.3.
   - ExecuteIndirect argument and count ranges are checked against their own buffers before use (#265). `LARP_REJECT_INDIRECT_RANGES=0` turns it off.
   - After a GPU reset, safe start asks for D3D12 automatic breadcrumbs and page-fault reports, and the launcher reports the current device exit before older crash history (#264).
 - **Launcher**:
+  - Branded VODKA-RDNA; the update banner shows the release notes, and each diagnostic preset has a description and its exact value (#291).
   - Downloads use the proxy set in Windows Internet Options (#326, #313).
   - PC Setup flags an incomplete `shader-replace` folder, the cause of broken reflections and mirrors (#319, #158).
   - The Console tab says why the Zen 5 build was not used (#320, #232).
+- **`LARP_GPU=high` (#329)**: uses the card with the most memory instead of the one Windows picks for the program.
 - **Build**: CI runs the launcher's tests and build with a pinned pnpm (#290).
 
 ## 1.4.2-pre.3 — no colour blotches after menus, saves off the game thread, newest AMD driver shown, opt-in FSR frame pacing

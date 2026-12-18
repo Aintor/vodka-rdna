@@ -21,6 +21,9 @@ Packages existing builds. Both must carry a build ID of the current commit, from
 of this script.
 .PARAMETER AllowDirty
 Packages a checkout with uncommitted changes to tracked files (test builds only).
+.PARAMETER NrDir
+The nr folder native/nr/build.sh makes (the artifact of the vodka_nr workflow): packaged as
+vodka-nr-win64.zip, to be extracted beside vodka.exe. Refused with a model or a file of NVIDIA's in it.
 .EXAMPLE
 .\scripts\build-release.ps1 -TargetDir F:\DevCaches\vodka-fat
 #>
@@ -31,6 +34,7 @@ param(
     [switch]$SkipInstaller,
     [switch]$NoZen5,
     [switch]$AllowDirty,
+    [string]$NrDir,
     [switch]$Help
 )
 
@@ -38,6 +42,18 @@ $ErrorActionPreference = 'Stop'
 if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
+}
+
+# Neural rendering's files, checked before anything is built. The models are NVIDIA's: each player
+# makes them from a DLL of their own, and none is ever shipped.
+if ($NrDir) {
+    $NrDir = (Resolve-Path -LiteralPath $NrDir).ProviderPath
+    $models = @(Get-ChildItem -LiteralPath $NrDir -Recurse -File -Force |
+        Where-Object { $_.Name -like 'CC_*.bin' -or $_.Name -like 'nvngx*' })
+    if ($models) { throw "A model or a file of NVIDIA's is in -NrDir: $($models.FullName -join ', ')" }
+    foreach ($name in 'vodka_nr.dll', 'dlssnr_extract_model.exe', 'dlssnr-amd', 'licenses') {
+        if (-not (Test-Path -LiteralPath (Join-Path $NrDir $name))) { throw "-NrDir has no $name." }
+    }
 }
 
 function Find-Dxc {
@@ -246,6 +262,7 @@ $shaderFiles = @()
 $package = 'vodka-rdna-win64'
 $zipName = "$package.zip"
 $setupName = 'VODKA-Setup.exe'
+$nrZipName = 'vodka-nr-win64.zip'
 $dist = Join-Path $repo 'dist'
 $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
@@ -384,6 +401,24 @@ try {
         $sumLines.Add("$setupHash  $setupName")
     }
 
+    $nrZip = $null
+    if ($NrDir) {
+        $nrZip = Join-Path $stage $nrZipName
+        $archive = [IO.Compression.ZipFile]::Open($nrZip, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($file in Get-ChildItem -LiteralPath $NrDir -Recurse -File) {
+                if ($file.Name -eq 'nr_bench.exe') { continue }
+                $entryName = 'nr/' + $file.FullName.Substring($NrDir.TrimEnd('\').Length + 1).Replace('\', '/')
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $archive, $file.FullName, $entryName, [IO.Compression.CompressionLevel]::Optimal)
+            }
+        } finally {
+            $archive.Dispose()
+        }
+        $nrHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $nrZip).Hash.ToLowerInvariant()
+        $sumLines.Add("$nrHash  $nrZipName")
+    }
+
     $sums = Join-Path $stage 'SHA256SUMS.txt'
     Set-Content -LiteralPath $sums -Value $sumLines -Encoding ascii
 
@@ -397,6 +432,9 @@ try {
     Move-Item -LiteralPath $zip -Destination (Join-Path $dist $zipName) -Force
     if ($setup) {
         Move-Item -LiteralPath $setup -Destination (Join-Path $dist $setupName) -Force
+    }
+    if ($nrZip) {
+        Move-Item -LiteralPath $nrZip -Destination (Join-Path $dist $nrZipName) -Force
     }
     Move-Item -LiteralPath $sums -Destination (Join-Path $dist 'SHA256SUMS.txt') -Force
 } finally {

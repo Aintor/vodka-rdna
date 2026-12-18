@@ -88,15 +88,18 @@ const _: () = {
     assert!(std::mem::size_of::<DispatchUpscale>() == 0x1B0);
 };
 
+const EXPOSURE: usize = 3;
 const OUTPUT: usize = 6;
 /// The inputs the dispatch cannot do without: colour, depth, motion
 /// vectors.
 const REQUIRED: [usize; 3] = [0, 1, 2];
 
 /// `FFX_UPSCALE_ENABLE_*` create flags the frame generation is told.
+const HDR: u32 = 1 << 0;
 const DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
 const MV_JITTERED: u32 = 1 << 2;
 const DEPTH_INVERTED: u32 = 1 << 3;
+const AUTO_EXPOSURE: u32 = 1 << 5;
 
 /// The runtime's answer, at the first ask.
 static PREPARED: OnceLock<Result<String, String>> = OnceLock::new();
@@ -332,7 +335,7 @@ pub(crate) fn query(ctx: &Context, desc: *mut u8) -> Option<u32> {
 
 /// `FfxApiResourceState` bits as the legacy D3D12 states the runtime's
 /// barriers give them (`ffxGetDX12StateFromResourceState`).
-fn legacy_state(state: u32) -> u32 {
+pub(crate) fn legacy_state(state: u32) -> u32 {
     const MAP: [(u32, u32); 9] = [
         (ffx::STATE_UNORDERED_ACCESS, 0x8),
         (ffx::STATE_COMPUTE_READ, 0x40),
@@ -418,6 +421,35 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
             result = Some(unsafe { (api.dispatch)(&mut *context, &d.header) });
+            drop(context);
+            if result == Some(ffx::OK) {
+                let raw = |i: usize| host[i].map_or(std::ptr::null_mut(), |r| r.as_raw());
+                let stands = |i: usize| crate::nr::Named {
+                    resource: named[i],
+                    state: legacy_state(if moved.iter().any(|m| m.0 == i) { needs(i) } else { title.resources[i].state }),
+                };
+                // The list's state is set again below, whether it ran or not.
+                crate::nr::after_upscaler(
+                    list,
+                    stands(OUTPUT),
+                    stands(EXPOSURE),
+                    crate::nr::Inputs {
+                        output: raw(OUTPUT),
+                        depth: raw(1),
+                        vectors: raw(2),
+                        exposure: raw(EXPOSURE),
+                        render: title.render,
+                        upscale: title.upscale,
+                        vectors_scale: title.vectors_scale,
+                        pre_exposure: title.pre_exposure,
+                        reset: title.reset != 0,
+                        hdr: ctx_flags & HDR != 0,
+                        auto_exposure: ctx_flags & AUTO_EXPOSURE != 0,
+                        depth_inverted: ctx_flags & DEPTH_INVERTED != 0,
+                        vectors_at_output: ctx_flags & DISPLAY_RESOLUTION_MV != 0,
+                    },
+                );
+            }
         } else {
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);

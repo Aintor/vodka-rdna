@@ -601,10 +601,14 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
     if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
 }
 
-/// Whether Ray Reconstruction or frame generation is on, so takes card
-/// memory of its own ([`placement_cap`]).
+/// Whether Ray Reconstruction, frame generation or neural rendering is on,
+/// so takes card memory of its own ([`placement_cap`]).
 fn upscaler_on() -> bool {
-    crate::rr::ready() || crate::dlssfg::generated_each() > 0
+    takes_room(crate::rr::ready(), crate::dlssfg::generated_each(), crate::nr::holds())
+}
+
+fn takes_room(rr: bool, generated: u32, nr: bool) -> bool {
+    rr || generated > 0 || nr
 }
 
 fn placement_room() -> u64 {
@@ -786,6 +790,14 @@ mod tests {
         assert!(!growth_fits(f, placed, grown + 1, block));
         assert!(growth_fits(f, 0, grown + 1, block));
         assert!(!growth_fits(f, u64::MAX, grown, block));
+    }
+
+    #[test]
+    fn neural_rendering_takes_room_as_frame_generation_does() {
+        assert!(!takes_room(false, 0, false));
+        assert!(takes_room(false, 0, true));
+        assert!(takes_room(false, 1, false));
+        assert!(takes_room(true, 0, false));
     }
 
     #[test]

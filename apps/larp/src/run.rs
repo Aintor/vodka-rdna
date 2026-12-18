@@ -417,6 +417,14 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
             Err(why) => println!("dlss           FSR Ray Regeneration not there: {why}"),
         }
     }
+    // Neural rendering on FSR's or XeSS's output. Asked for only; it can also be
+    // turned on later, in the menu.
+    if larp_hle::nr::asked() {
+        match larp_hle::nr::prepare() {
+            Ok(line) => println!("nr             {line}"),
+            Err(why) => println!("nr             not there: {why}"),
+        }
+    }
     if !ready {
         crate::hooks::upscaler_fallback(image.base(), &mode);
         not_used("none of DLSS, FSR and XeSS is there");

@@ -1323,6 +1323,16 @@ mod tests {
     }
 
     #[test]
+    fn the_neural_rendering_help_fits_the_panel() {
+        for key in ["neural_rendering", "neural_rendering_scale", "neural_reuse"] {
+            let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == key).expect(key);
+            let about = wrap(def.about, (COLUMNS - 2) as usize);
+            assert!(about.len() <= ABOUT_ROWS, "{key}: {about:?}");
+            assert!(def.label.chars().count() < usize::from(VALUE_AT - LABEL_AT), "{key}");
+        }
+    }
+
+    #[test]
     fn chinese_menu_translations_cover_all_items_and_fit_panel() {
         let max_label = usize::from(VALUE_AT - LABEL_AT);
         let max_about = usize::from(COLUMNS - 2);

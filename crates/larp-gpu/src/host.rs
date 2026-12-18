@@ -1822,7 +1822,13 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device)?;
+        // The system's choice, which Windows keeps by the program's path;
+        // `LARP_GPU=high`: the card with the most memory, whatever that says
+        // (with no display on, Windows puts the processor's graphics first
+        // even where high performance is asked for).
+        let fastest = std::env::var("LARP_GPU").is_ok_and(|v| v.trim().eq_ignore_ascii_case("high"));
+        let adapter = if fastest { roomiest_card() } else { None };
+        D3D12CreateDevice(adapter.as_ref(), D3D_FEATURE_LEVEL_12_0, &mut device)?;
         let device = device.ok_or_else(windows::core::Error::empty)?;
         // Before any swap chain is made (skip Streamline if Intel XeSS FG is requested).
         if !crate::xefg::on() {
@@ -17868,6 +17874,39 @@ fn resolve_layouts_for_read_copy(
         resolved
     } else {
         all.map(|layout| vec![(crate::barriers::WHOLE, layout)])
+    }
+}
+
+/// The place of the card with the most memory of its own among `cards`
+/// (whether it is a software one, its memory).
+fn most_memory(cards: &[(bool, usize)]) -> Option<usize> {
+    (0..cards.len()).filter(|&i| !cards[i].0).max_by_key(|&i| cards[i].1)
+}
+
+/// The card `LARP_GPU=high` asks for.
+fn roomiest_card() -> Option<windows::core::IUnknown> {
+    // SAFETY: plain DXGI calls.
+    let cards: Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)> = unsafe {
+        let factory = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
+        (0..).map_while(|i| factory.EnumAdapters1(i).ok()).filter_map(|a| a.GetDesc1().ok().map(|d| (a, d))).collect()
+    };
+    let software = |d: &DXGI_ADAPTER_DESC1| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0;
+    let best = most_memory(&cards.iter().map(|(_, d)| (software(d), d.DedicatedVideoMemory)).collect::<Vec<_>>())?;
+    let (card, desc) = &cards[best];
+    let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+    tracing::info!(card = String::from_utf16_lossy(&desc.Description[..end]), "LARP_GPU=high: the card with the most memory");
+    card.cast().ok()
+}
+
+#[cfg(test)]
+mod card_choice_tests {
+    #[test]
+    fn the_roomiest_card_is_the_one_with_the_most_memory_of_its_own() {
+        // As Windows lists them with no display on: the processor's graphics first.
+        let (software, card) = (true, false);
+        assert_eq!(super::most_memory(&[(card, 485), (card, 24516), (software, 0)]), Some(1));
+        assert_eq!(super::most_memory(&[(software, 99999), (card, 485)]), Some(1));
+        assert_eq!(super::most_memory(&[(software, 0)]), None);
     }
 }
 

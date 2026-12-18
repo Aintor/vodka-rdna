@@ -65,6 +65,7 @@ pub mod rayregen;
 pub(crate) mod mip_bias;
 pub mod ffx;
 pub mod fsr;
+pub mod nr;
 pub mod xess;
 pub mod xefg;
 mod fsrfg;
