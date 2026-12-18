@@ -18,6 +18,25 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  launcher:
+    name: Launcher tests and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      # Install exactly what launcher/pnpm-lock.yaml pins (the Tauri build runs `pnpm build` too).
+      # corepack installs the exact pnpm pinned by launcher/package.json (packageManager).
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: launcher
+      - run: pnpm test
+        working-directory: launcher
+      - run: pnpm build
+        working-directory: launcher
+
   black:
     name: Black (Python format)
     runs-on: ubuntu-latest
