@@ -1523,6 +1523,45 @@ mod tests {
     }
 
     #[test]
+    fn shader_replace_audit_uses_the_synced_manifest_for_an_incomplete_pack() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("shader-replace");
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = crate::runtimes::ShaderManifest {
+            tag: "v-test".into(),
+            archive_sha256: "00".into(),
+            files: ["Alpha.dxil", "beta.dxil", "gamma.dxil"]
+                .into_iter()
+                .map(|n| (n.to_owned(), "00".to_owned()))
+                .collect(),
+        };
+        fs::write(
+            temp.path().join(crate::runtimes::SHADER_MANIFEST_NAME),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        // Case differs from the manifest on purpose; gamma.dxil is missing.
+        fs::write(dir.join("ALPHA.DXIL"), b"vodka").unwrap();
+        fs::write(dir.join("beta.dxil"), b"vodka").unwrap();
+        let mut cfg = Config::default();
+        cfg.paths.shader_replace = dir.clone();
+
+        let audit = audit_shader_replace(&dir);
+        assert!(audit.expected_from_manifest);
+        assert!(audit.foreign_files.is_empty(), "{:?}", audit.foreign_files);
+        assert_eq!(audit.missing_files, vec!["gamma.dxil".to_owned()]);
+        assert_eq!(audit.expected_files, 3);
+        let incomplete = check_shader_replace(&cfg, temp.path());
+        // The synced pack's own list is authoritative: an incomplete pack is Bad.
+        assert_eq!(incomplete.status, Status::Bad);
+        assert!(incomplete.detail.contains("Incomplete: 1 of 3"), "{}", incomplete.detail);
+        assert!(incomplete.detail.contains("gamma.dxil"), "{}", incomplete.detail);
+
+        fs::write(dir.join("gamma.dxil"), b"vodka").unwrap();
+        assert_eq!(check_shader_replace(&cfg, temp.path()).status, Status::Ok);
+    }
+
+    #[test]
     fn defender_exclusion_matching_and_parsing_work() {
         let excl = vec![
             r"C:\Users\Alice\AppData\Roaming\app.vglalala.vodka-rdna\".to_owned(),
