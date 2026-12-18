@@ -148,6 +148,7 @@ let updateChecking = false
 let updateInstalling = false
 let updateProgress: UpdateProgress | undefined
 let updateDismissed = false
+let updateNotesOpen = true
 let packages: Package[] = []
 let runtimesChecked = false
 let runtimeRequest = 0
@@ -675,8 +676,8 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
   }
   if (key === 'upscaler_sharpener') {
-    if (up === 'off' || up === 'fsr' || up === 'xess') {
-      return { disabled: true, offHint: 'Only when Upscaler is set to DLSS or Auto (FSR/XeSS handle sharpening).' }
+    if (up === 'off' || up === 'fsr') {
+      return { disabled: true, offHint: 'Only when Upscaler is set to DLSS, XeSS or Auto (FSR handles sharpening).' }
     }
     const sharp = settingValue('upscaler_sharpening')
     if (sharp === 'off') {
@@ -1006,7 +1007,7 @@ function getTopbarSubtitle(): string {
   switch (tab) {
     case 'Play':
       return ready
-        ? `VODKA v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
+        ? `VODKA-RDNA v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
         : 'Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.'
     case 'Setup':
       return 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
@@ -2792,24 +2793,33 @@ function drawSettingsTabContent(): void {
 
   const customEnvMap = config.launch.customEnv ?? {}
   const customEnvEntries = Object.entries(customEnvMap).sort(([a], [b]) => a.localeCompare(b))
-  const envPresets: { key: string; value: string; label: string }[] = [
-    { key: 'LARP_D3D12_DRED', value: '1', label: 'DRED Breadcrumbs' },
-    { key: 'LARP_D3D12_DRED', value: 'hw', label: 'DRED Page Faults' },
-    { key: 'LARP_D3D12_DEBUG', value: '1', label: 'D3D12 Debug' },
-    { key: 'LARP_AMD_FAST_FP', value: '0', label: 'Disable Fast-FP' },
-    { key: 'LARP_KILLS_GO_ON', value: '0', label: 'Disable Kills-Go-On' },
+  const envPresets: { key: string; value: string; label: string; description: string }[] = [
+    { key: 'LARP_D3D12_DRED', value: '1', label: 'DRED Breadcrumbs', description: 'Records GPU command progress and memory faults to help diagnose crashes. Can significantly reduce performance.' },
+    { key: 'LARP_D3D12_DRED', value: 'hw', label: 'DRED Page Faults', description: 'Collects GPU memory-fault details without full command tracing. A lighter alternative to breadcrumbs; choose one DRED mode.' },
+    { key: 'LARP_D3D12_DEBUG', value: '1', label: 'D3D12 Debug', description: 'Enables the Direct3D 12 debug layer, when available, to report graphics API errors. Use for troubleshooting, not normal play.' },
+    { key: 'LARP_AMD_FAST_FP', value: '0', label: 'Disable Fast-FP', description: 'Forces stricter floating-point math on AMD GPUs. Use to investigate rendering issues; can cause hangs or artifacts on RX 9000 cards.' },
+    { key: 'LARP_KILLS_GO_ON', value: '0', label: 'Disable Kills-Go-On', description: 'Reverts an AMD shader workaround that keeps discarded pixel lanes running. May help GPU crashes, but can bring back jagged foliage edges.' },
   ]
   const envSearchMatch =
     matches(
       'custom environment variables env dred debug fast fp',
+      t('Custom Environment Variables'),
+      t('Quick Diagnostic Presets'),
       ...customEnvEntries.flatMap(([k, v]) => [k, v]),
-      ...envPresets.flatMap(p => [p.key, p.label]),
+      ...envPresets.flatMap(p => [p.key, p.label, t(p.label), p.description, t(p.description)]),
     )
   if (envSearchMatch) {
     const presetBtns = envPresets
       .map(p => {
         const active = customEnvMap[p.key] === p.value
-        return `<button type="button" class="btn sm ${active ? 'primary' : 'ghost'}" data-env-preset-key="${esc(p.key)}" data-env-preset-val="${esc(p.value)}" title="${esc(p.key)}=${esc(p.value)}">${esc(p.key)}=${esc(p.value)}</button>`
+        const descriptionId = `env-preset-${p.key}-${p.value}-desc`
+        return `<div class="env-preset-row">
+          <button type="button" class="btn sm env-preset ${active ? 'primary' : 'ghost'}" data-env-preset-key="${esc(p.key)}" data-env-preset-val="${esc(p.value)}" title="${esc(p.key)}=${esc(p.value)}" aria-pressed="${active}" aria-describedby="${esc(descriptionId)}">
+            <span>${esc(t(p.label))}</span>
+            <span class="env-preset-key">${esc(p.key)}=${esc(p.value)}</span>
+          </button>
+          <p class="setting-desc" id="${esc(descriptionId)}">${esc(t(p.description))}</p>
+        </div>`
       })
       .join('')
     const rowsHtml = customEnvEntries
@@ -2821,32 +2831,32 @@ function drawSettingsTabContent(): void {
           </div>
           <div class="setting-control-cell" style="display:flex;gap:8px;align-items:center">
             <input type="text" class="input" style="width:160px;font-family:var(--font-mono,monospace)" data-env-val="${esc(k)}" value="${esc(v)}" spellcheck="false" autocomplete="off" aria-label="${esc(k)}">
-            <button type="button" class="btn sm ghost" data-env-remove="${esc(k)}" title="Remove ${esc(k)}" aria-label="Remove ${esc(k)}">${icons.close}</button>
+            <button type="button" class="btn sm ghost" data-env-remove="${esc(k)}" title="${esc(t('Remove {0}', k))}" aria-label="${esc(t('Remove {0}', k))}">${icons.close}</button>
           </div>
         </div>`,
       )
       .join('')
     sections += `
       <div class="adv-section">
-        <h3 class="adv-section-title">Custom Environment Variables</h3>
+        <h3 class="adv-section-title">${esc(t('Custom Environment Variables'))}</h3>
         <div class="flat-rows">
-          <div class="setting-row">
+          <div class="setting-row env-presets-row">
             <div class="setting-info">
-              <div class="setting-label-row"><span class="setting-label">Quick Diagnostic Presets</span></div>
-              <p class="setting-desc">Click to toggle common debugging and workaround flags passed to vodka.exe on launch.</p>
+              <div class="setting-label-row"><span class="setting-label">${esc(t('Quick Diagnostic Presets'))}</span></div>
+              <p class="setting-desc">${esc(t('Click to toggle common debugging and workaround flags passed to vodka.exe on launch.'))}</p>
             </div>
-            <div class="setting-control-cell" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${presetBtns}</div>
+            <div class="setting-control-cell env-preset-grid">${presetBtns}</div>
           </div>
           ${rowsHtml}
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-label-row"><span class="setting-label">Add Variable</span></div>
-              <p class="setting-desc">Overrides launcher defaults when set (e.g. LARP_D3D12_DRED = 1).</p>
+              <div class="setting-label-row"><span class="setting-label">${esc(t('Add Variable'))}</span></div>
+              <p class="setting-desc">${esc(t('Overrides launcher defaults when set (e.g. LARP_D3D12_DRED = 1).'))}</p>
             </div>
             <div class="setting-control-cell" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
-              <input type="text" class="input" id="custom-env-key" style="width:190px;font-family:var(--font-mono,monospace)" placeholder="LARP_D3D12_DRED" spellcheck="false" autocomplete="off" aria-label="Variable name">
-              <input type="text" class="input" id="custom-env-val" style="width:110px;font-family:var(--font-mono,monospace)" placeholder="1" spellcheck="false" autocomplete="off" aria-label="Variable value">
-              <button type="button" class="btn sm primary" data-action="add-custom-env">+ Add</button>
+              <input type="text" class="input" id="custom-env-key" style="width:190px;font-family:var(--font-mono,monospace)" placeholder="LARP_D3D12_DRED" spellcheck="false" autocomplete="off" aria-label="${esc(t('Variable name'))}">
+              <input type="text" class="input" id="custom-env-val" style="width:110px;font-family:var(--font-mono,monospace)" placeholder="1" spellcheck="false" autocomplete="off" aria-label="${esc(t('Variable value'))}">
+              <button type="button" class="btn sm primary" data-action="add-custom-env">${esc(t('+ Add'))}</button>
             </div>
           </div>
         </div>
@@ -4826,10 +4836,10 @@ function drawUpdateUi(): void {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Checking…</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(updateInfo.latestVersion)}</span>`
-      railBtn.title = `VODKA v${updateInfo.latestVersion} is available — click to install`
+      railBtn.title = `VODKA-RDNA v${updateInfo.latestVersion} is available — click to install`
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">Check updates</span>`
-      railBtn.title = `VODKA v${version} — check for updates (vodka-rdna on GitHub)`
+      railBtn.title = `VODKA-RDNA v${version} — check for updates (vodka-rdna on GitHub)`
     }
   }
 
@@ -4869,7 +4879,7 @@ function drawUpdateUi(): void {
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>VODKA v${esc(updateInfo.latestVersion)} is available</strong>
+          <strong>VODKA-RDNA v${esc(updateInfo.latestVersion)} is available</strong>
           <small>Installed v${esc(updateInfo.currentVersion)}${esc(sizeText)} · Verified with SHA-256 from ${esc(updateInfo.source ?? 'GitHub')}</small>
         </div>
         <div class="update-banner-actions">
@@ -4878,7 +4888,15 @@ function drawUpdateUi(): void {
             <span>Update &amp; Restart</span>
           </button>
         </div>
-      </div>`
+      </div>
+      <details class="update-release-notes"${updateNotesOpen ? ' open' : ''}>
+        <summary>${esc(t('Release notes'))}</summary>
+        <div>${esc(updateInfo.notes.trim() || t('No release notes were provided.'))}</div>
+      </details>`
+    const notes = banner.querySelector<HTMLDetailsElement>('.update-release-notes')
+    notes?.addEventListener('toggle', () => {
+      updateNotesOpen = notes.open
+    })
   }
 }
 
@@ -4897,7 +4915,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     if (info.updateAvailable) {
       updateDismissed = false
     } else if (manual) {
-      setNotice(`VODKA v${info.currentVersion} is up to date.`)
+      setNotice(`VODKA-RDNA v${info.currentVersion} is up to date.`)
     }
   } catch (error) {
     if (manual) setNotice(error, true)
@@ -5552,9 +5570,9 @@ function mountShell(): void {
 
       <div class="shell">
         <aside class="rail" aria-label="Launcher navigation">
-          <div class="wordmark" data-tauri-drag-region aria-label="VODKA by skuza and VGLALALA">
-            <span class="wordmark-name" data-tauri-drag-region>VODKA</span>
-            <span class="wordmark-by" data-tauri-drag-region>by skuza and VGLALALA</span>
+          <div class="wordmark" data-tauri-drag-region aria-label="VODKA-RDNA, based on VODKA by skuza and VGLALALA">
+            <span class="wordmark-name" data-tauri-drag-region>VODKA-RDNA</span>
+            <span class="wordmark-by" data-tauri-drag-region>based on VODKA by skuza and VGLALALA</span>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="Primary views">
             ${TABS.map(
@@ -5636,7 +5654,10 @@ async function main(): Promise<void> {
   presets = boot.presets
   setLanguage(config.language)
   syncShellTranslations()
-  definitions = new Map(boot.definitions.map(def => [def.key, def]))
+  definitions = new Map(boot.definitions.map(def => [
+    def.key,
+    def.key === 'upscaler_sharpener' ? { ...def, label: 'DLSS / XeSS sharpener' } : def,
+  ]))
 
   await Promise.all([
     listen<ProcessStatus>('process-status', ({ payload }) => {
