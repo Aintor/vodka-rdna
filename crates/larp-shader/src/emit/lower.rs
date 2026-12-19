@@ -2957,6 +2957,13 @@ pub fn loop_exit_enabled() -> bool {
     amd_switch("LARP_LOOP_EXIT")
 }
 
+/// `LARP_LOOP_TAILS`: duplicates side-entered join tails inside loops into each predecessor
+/// before latch unification, preventing `StructurizeCFG` from turning tail-merged console
+/// joins into path-id state machines with extra loop-carried VGPRs on AMD hosts.
+pub fn loop_tails_enabled() -> bool {
+    amd_switch("LARP_LOOP_TAILS")
+}
+
 /// Tells the translator that the host GPU is NVIDIA (enables opt-in bit-exact NVIDIA
 /// float forms ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4 / foxhound).
 pub fn set_host_nvidia(on: bool) {

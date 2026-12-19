@@ -293,6 +293,7 @@ fn build() -> &'static [u8; 32] {
         // And the effective value of `LARP_JOIN_EDGES` (defaults on on Windows,
         // off under Wine even when the environment variable is unset).
         hash.update(&[u8::from(larp_shader::emit::join_edges())]);
+        hash.update(&[u8::from(larp_shader::emit::loop_tails_enabled())]);
         hash.update(&larp_shader::emit::host_max_wave().to_le_bytes());
         hash.update(&larp_shader::emit::host_float_bits().to_le_bytes());
         hash_amd_settings(&mut hash);

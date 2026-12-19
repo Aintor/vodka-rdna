@@ -11651,6 +11651,146 @@ mod pr3145_tests {
         assert!(removed > 4000, "{removed} instructions removed");
     }
 
+    fn random_side_entered_loop_program(seed: u64) -> Module {
+        let mut rng = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = |n: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            (rng >> 11) % n
+        };
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let fty = k.m.func_ty(i32t, vec![i32t, i32t]);
+        let input = k
+            .m
+            .function("dx.op.loadInput.i32", fty, Some(Attr::ReadNone), false);
+        let entry = k.b;
+        let (h, a, bb, s, m1, m2, join_s, t, latch, exit) = (
+            k.m.new_block(),
+            k.m.new_block(),
+            k.m.new_block(),
+            k.m.new_block(),
+            k.m.new_block(),
+            k.m.new_block(),
+            k.m.new_block(),
+            k.m.new_block(),
+            k.m.new_block(),
+            k.m.new_block(),
+        );
+        let (z, one) = (k.m.i32(0), k.m.i32(1));
+        let mut acc_in = k.m.call(entry, input, vec![z, one]);
+        for idx in 0..32u32 {
+            let k_idx = k.m.i32(idx);
+            let x = k.m.call(entry, input, vec![k_idx, one]);
+            acc_in = k.m.bin(entry, Bin::Add, acc_in, x);
+        }
+        k.m.terminate(entry, Term::Br(h));
+
+        let iv = k.m.phi(h, i32t);
+        let acc = k.m.phi(h, i32t);
+        let m1_arg = k.m.i32(next(4) as u32);
+        let b1 = k.m.bin(h, Bin::And, acc, m1_arg);
+        let c1 = k.m.cmp(h, pred::EQ, b1, z);
+        k.m.terminate(h, Term::CondBr(c1, a, bb));
+
+        let va = k.m.bin(a, Bin::Xor, acc, iv);
+        k.m.terminate(a, Term::Br(s));
+
+        let m2_arg = k.m.i32(1 + next(3) as u32);
+        let b2 = k.m.bin(bb, Bin::And, iv, m2_arg);
+        let c2 = k.m.cmp(bb, pred::NE, b2, z);
+        let k_vb = k.m.i32(next(17) as u32);
+        let vb = k.m.bin(bb, Bin::Add, acc, k_vb);
+        if next(2) == 0 {
+            k.m.terminate(bb, Term::CondBr(c2, s, t));
+        } else {
+            k.m.terminate(bb, Term::CondBr(c2, t, s));
+        }
+
+        let ps = k.m.phi(s, i32t);
+        k.m.set_phi(ps, vec![(va, a), (vb, bb)]);
+        let ops = [Bin::Add, Bin::Sub, Bin::Xor, Bin::Or];
+        let mut sv = ps;
+        for _ in 0..(1 + next(3)) {
+            let op = ops[next(ops.len() as u64) as usize];
+            sv = k.m.bin(s, op, sv, iv);
+        }
+        let has_diamond = next(2) == 0;
+        let out_blk = if has_diamond {
+            let k8 = k.m.i32(8);
+            let k3 = k.m.i32(3);
+            let cs = k.m.cmp(s, pred::IULT, sv, k8);
+            k.m.terminate(s, Term::CondBr(cs, m1, m2));
+            let v_m1 = k.m.bin(m1, Bin::Add, sv, one);
+            k.m.terminate(m1, Term::Br(join_s));
+            let v_m2 = k.m.bin(m2, Bin::Xor, sv, k3);
+            k.m.terminate(m2, Term::Br(join_s));
+            let p_j = k.m.phi(join_s, i32t);
+            k.m.set_phi(p_j, vec![(v_m1, m1), (v_m2, m2)]);
+            // Also read `sv` directly in `join_s` to force Braun SSA reconstruction.
+            let combined = k.m.bin(join_s, Bin::Add, p_j, sv);
+            k.m.terminate(join_s, Term::Br(t));
+            combined
+        } else {
+            k.m.terminate(s, Term::Br(t));
+            sv
+        };
+
+        let pt = k.m.phi(t, i32t);
+        k.m.set_phi(pt, vec![(out_blk, if has_diamond { join_s } else { s }), (vb, bb)]);
+        let next_iv = k.m.bin(t, Bin::Add, iv, one);
+        let limit = k.m.i32(2 + next(5) as u32);
+        let done = k.m.cmp(t, pred::IUGE, next_iv, limit);
+        k.m.terminate(t, Term::CondBr(done, exit, latch));
+        k.m.terminate(latch, Term::Br(h));
+        k.m.set_phi(iv, vec![(z, entry), (next_iv, latch)]);
+        k.m.set_phi(acc, vec![(acc_in, entry), (pt, latch)]);
+
+        k.m.call(exit, k.writes, vec![z, pt]);
+        k.m.call(exit, k.writes, vec![one, next_iv]);
+        k.m.terminate(exit, Term::Ret);
+        k.m
+    }
+
+    #[test]
+    fn loop_tail_duplication_preserves_random_program_semantics() {
+        let mut total_copied = 0usize;
+        for seed in 1..=128u64 {
+            let inputs: Vec<Vec<u32>> = (0..4u32)
+                .map(|n| {
+                    (0..7u32)
+                        .map(|i| {
+                            (seed as u32 ^ n)
+                                .wrapping_mul(0x9E37_79B9)
+                                .rotate_left(i * 5)
+                        })
+                        .collect()
+                })
+                .collect();
+
+            // Verify no regressions on standard random programs.
+            let mut m_std = random_program(seed);
+            let want_std: Vec<_> = inputs.iter().map(|i| run(&m_std, i)).collect();
+            total_copied += m_std.duplicate_loop_tails();
+            for (i, want) in inputs.iter().zip(&want_std) {
+                assert_eq!(&run(&m_std, i), want, "std seed {seed}");
+            }
+            m_std.write();
+
+            // Verify semantic equivalence when side-entered loop tails are actively copied.
+            let mut m_tail = random_side_entered_loop_program(seed);
+            let want_tail: Vec<_> = inputs.iter().map(|i| run(&m_tail, i)).collect();
+            let copied = m_tail.duplicate_loop_tails();
+            total_copied += copied;
+            for (i, want) in inputs.iter().zip(&want_tail) {
+                assert_eq!(&run(&m_tail, i), want, "side-entered seed {seed}");
+            }
+            m_tail.write();
+        }
+        assert!(total_copied >= 64, "expected frequent tail copies, got {total_copied}");
+    }
+
     #[test]
     fn countbits_mask_lt_pair_folds_to_console_lane() {
         let Kit {
